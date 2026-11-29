@@ -1,0 +1,151 @@
+use crate::{
+    blocks::{Block, PALETTE},
+    player::{Motion, Player},
+    render::mesh::Terrain,
+    settings::Settings,
+    sounds::Sounds,
+    storage::{Save, Store},
+    world::{
+        ray::{self, Hit},
+        World,
+    },
+};
+use macroquad::prelude::*;
+use std::io;
+
+/// Air removes the target. All building materials attach to its exposed face.
+pub fn edit_target(world: &mut World, player: &Player, hit: Hit, block: Block) -> Option<IVec3> {
+    let p = if block == Block::Air {
+        hit.cell
+    } else {
+        let face = hit.cell + hit.normal;
+        if player.occupies(face) || world.get(face).solid() {
+            return None;
+        }
+        face
+    };
+    world.edit(p, block).then_some(p)
+}
+
+pub struct Session {
+    pub world: World,
+    pub terrain: Terrain,
+    pub player: Player,
+    pub id: String,
+    pub name: String,
+    pub seed: u32,
+    pub slot: usize,
+    pub help: bool,
+    ignore_delta: bool,
+}
+
+impl Session {
+    pub fn open(id: String, save: Save, atlas: &Texture2D) -> Self {
+        let world = World::generate(save.seed, save.edits);
+        let terrain = Terrain::new(&world, atlas);
+        let player = Player::spawn(&world, save.pose);
+        Self {
+            world,
+            terrain,
+            player,
+            id,
+            name: save.name,
+            seed: save.seed,
+            slot: save.slot.min(PALETTE.len() - 1),
+            help: true,
+            ignore_delta: true,
+        }
+    }
+    pub fn save(&self, store: &Store) -> io::Result<()> {
+        store.save(
+            &self.id,
+            &Save {
+                version: 1,
+                name: self.name.clone(),
+                seed: self.seed,
+                edits: self.world.edits.clone(),
+                pose: Some(self.player.pose()),
+                slot: self.slot,
+            },
+        )
+    }
+    pub fn resume(&mut self) {
+        self.ignore_delta = true;
+        set_cursor_grab(true);
+        show_mouse(false);
+    }
+    pub fn target(&self) -> Option<Hit> {
+        ray::cast(&self.world, self.player.eye(), self.player.direction(), 6.0)
+    }
+
+    pub fn update(&mut self, s: &Settings, sounds: &Sounds, atlas: &Texture2D) {
+        let delta = -mouse_delta_position() * vec2(screen_width(), screen_height()) * 0.5;
+        if !self.ignore_delta {
+            let sensitivity = 0.00045 + s.sensitivity as f32 * 0.000035;
+            self.player.yaw =
+                (self.player.yaw + delta.x * sensitivity).rem_euclid(std::f32::consts::TAU);
+            self.player.pitch = (self.player.pitch - delta.y * sensitivity).clamp(-1.54, 1.54);
+        }
+        let entered = self.ignore_delta;
+        self.ignore_delta = false;
+        let [forward, back, left, right, jump, sprint] = s.keys;
+        let active = |k| is_key_down(k) || is_key_pressed(k);
+        let held = |k| i32::from(active(k)) as f32;
+        let motion = Motion {
+            strafe: held(right) - held(left),
+            forward: held(forward) - held(back),
+            sprint: active(sprint),
+            jump: active(jump),
+        };
+        if self.player.update(&self.world, &motion, get_frame_time()) {
+            sounds.play(&sounds.step, s.volume, 0.42);
+        }
+        if is_key_pressed(KeyCode::F1) {
+            self.help = !self.help;
+        }
+        for (i, key) in [
+            KeyCode::Key1,
+            KeyCode::Key2,
+            KeyCode::Key3,
+            KeyCode::Key4,
+            KeyCode::Key5,
+            KeyCode::Key6,
+            KeyCode::Key7,
+        ]
+        .iter()
+        .enumerate()
+        {
+            if is_key_pressed(*key) {
+                self.slot = i;
+            }
+        }
+        let wheel = mouse_wheel().1;
+        if wheel != 0. {
+            self.slot = (self.slot as i32 - wheel.signum() as i32).rem_euclid(PALETTE.len() as i32)
+                as usize;
+        }
+        if entered {
+            return;
+        }
+        let (remove, place) = if s.swap_mouse {
+            (MouseButton::Right, MouseButton::Left)
+        } else {
+            (MouseButton::Left, MouseButton::Right)
+        };
+        if let Some(hit) = self.target() {
+            let edit = if is_mouse_button_pressed(remove) {
+                Some((Block::Air, &sounds.mine))
+            } else if is_mouse_button_pressed(place) {
+                Some((PALETTE[self.slot], &sounds.place))
+            } else {
+                None
+            };
+            if let Some((block, sound)) = edit {
+                if let Some(p) = edit_target(&mut self.world, &self.player, hit, block) {
+                    self.terrain.rebuild(&self.world, p, atlas);
+                    sounds.play(sound, s.volume, 0.88);
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,16 @@
+#version 100
+attribute vec3 position;
+attribute vec2 texcoord;
+attribute vec4 color0;
+uniform mat4 Model;
+uniform mat4 Projection;
+varying mediump vec2 uv;
+varying lowp vec4 tint;
+varying mediump vec3 pos;
+void main() {
+    vec4 p = Model * vec4(position, 1.0);
+    pos = p.xyz;
+    uv = texcoord;
+    tint = color0 / 255.0;
+    gl_Position = Projection * p;
+}

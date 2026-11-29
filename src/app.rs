@@ -1,0 +1,258 @@
+use crate::{
+    game::Session,
+    render::{mesh::Terrain, Renderer},
+    settings::{Settings, DISTANCES},
+    sounds::Sounds,
+    storage::{timestamp, Entry, Save, Store},
+    textures,
+    ui::{self, Action, Menu, Page, Ui},
+    world::{hash, World},
+};
+use macroquad::prelude::*;
+use std::io;
+
+pub struct App {
+    atlas: Texture2D,
+    font: Font,
+    sounds: Sounds,
+    renderer: Renderer,
+    panorama: Terrain,
+    store: Store,
+    settings: Settings,
+    session: Option<Session>,
+    worlds: Vec<Entry>,
+    menu: Menu,
+    page: Page,
+    last_save: f64,
+    notice: Option<(String, f64)>,
+}
+
+impl App {
+    pub async fn new() -> Self {
+        prevent_quit();
+        let atlas = textures::terrain();
+        let font = load_ttf_font_from_bytes(include_bytes!("../assets/fonts/GolosText.ttf"))
+            .expect("embedded font");
+        let store = Store::discover();
+        let mut notice = None;
+        let settings = store.settings().unwrap_or_else(|e| {
+            notice = Some((
+                format!("Не удалось прочитать настройки · {e}"),
+                get_time() + 8.,
+            ));
+            Settings::default()
+        });
+        if settings.fullscreen {
+            set_fullscreen(true);
+        }
+        Self {
+            panorama: Terrain::new(&World::generate(41729, Default::default()), &atlas),
+            renderer: Renderer::new(),
+            sounds: Sounds::load().await,
+            atlas,
+            font,
+            store,
+            settings,
+            session: None,
+            worlds: Vec::new(),
+            menu: Menu::default(),
+            page: Page::Home,
+            last_save: 0.,
+            notice,
+        }
+    }
+
+    fn persist(&mut self) -> io::Result<()> {
+        if let Some(session) = &self.session {
+            session.save(&self.store)?;
+        }
+        self.last_save = get_time();
+        Ok(())
+    }
+
+    fn enter(&mut self, page: Page) -> io::Result<()> {
+        match page {
+            Page::Create => {
+                self.menu.name.clear();
+                self.menu.seed.clear();
+                self.menu.seed_focus = false;
+                clear_input_queue();
+            }
+            Page::Worlds => {
+                self.worlds = self.store.worlds()?;
+                self.menu.page = 0;
+            }
+            Page::Settings => {
+                self.menu.binding = None;
+                self.menu.dragging = false;
+            }
+            Page::Play => {
+                if let Some(session) = &mut self.session {
+                    session.resume();
+                }
+            }
+            _ => {}
+        }
+        self.page = page;
+        Ok(())
+    }
+
+    fn action(&mut self, action: Action) -> io::Result<bool> {
+        match action {
+            Action::None => return Ok(false),
+            Action::Go(page) => self.enter(page)?,
+            Action::Create => {
+                let now = timestamp();
+                let seed =
+                    self.menu.seed.parse().unwrap_or_else(|_| {
+                        hash(now as u32, (now >> 32) as i32, (now >> 64) as i32)
+                    });
+                let name = self.menu.name.trim();
+                let save = Save {
+                    version: 1,
+                    name: if name.is_empty() {
+                        "Новый мир"
+                    } else {
+                        name
+                    }
+                    .into(),
+                    seed,
+                    edits: Default::default(),
+                    pose: None,
+                    slot: 0,
+                };
+                let session = Session::open(now.to_string(), save, &self.atlas);
+                session.save(&self.store)?;
+                self.session = Some(session);
+                self.last_save = get_time();
+                self.enter(Page::Play)?;
+            }
+            Action::Load(id) => {
+                let save = self.store.load(&id)?;
+                self.session = Some(Session::open(id, save, &self.atlas));
+                self.last_save = get_time();
+                self.enter(Page::Play)?;
+            }
+            Action::SaveSettings => {
+                self.store.save_settings(&self.settings)?;
+                self.enter(if self.session.is_some() {
+                    Page::Pause
+                } else {
+                    Page::Home
+                })?;
+            }
+            Action::Leave => {
+                self.persist()?;
+                self.session = None;
+                self.enter(Page::Home)?;
+            }
+            Action::Exit => {
+                self.persist()?;
+                self.store.save_settings(&self.settings)?;
+                return Ok(true);
+            }
+            Action::Sound => {
+                self.sounds
+                    .play(&self.sounds.place, self.settings.volume, 0.9);
+                return Ok(false);
+            }
+        }
+        self.sounds
+            .play(&self.sounds.click, self.settings.volume, 0.36);
+        Ok(false)
+    }
+
+    fn pause(&mut self) {
+        self.page = Page::Pause;
+        set_cursor_grab(false);
+        show_mouse(true);
+        if let Err(e) = self.persist() {
+            self.error(e);
+        }
+    }
+    fn error(&mut self, e: io::Error) {
+        eprintln!("Mine: {e}");
+        self.notice = Some((format!("Ошибка файла · {e}"), get_time() + 9.));
+    }
+
+    pub fn frame(&mut self) -> bool {
+        let escape = is_key_pressed(KeyCode::Escape);
+        let mut shortcut = None;
+        if is_quit_requested() {
+            shortcut = Some(Action::Exit);
+        } else if escape {
+            match self.page {
+                Page::Play => {
+                    self.pause();
+                    shortcut = Some(Action::None);
+                }
+                Page::Pause => shortcut = Some(Action::Go(Page::Play)),
+                Page::Create | Page::Worlds => shortcut = Some(Action::Go(Page::Home)),
+                Page::Settings if self.menu.binding.is_some() => {
+                    self.menu.binding = None;
+                }
+                Page::Settings => shortcut = Some(Action::SaveSettings),
+                _ => {}
+            }
+        }
+
+        if let Some(session) = &mut self.session {
+            if self.page == Page::Play {
+                session.update(&self.settings, &self.sounds, &self.atlas);
+            }
+            let player = &session.player;
+            let hit = if self.page == Page::Play {
+                session.target()
+            } else {
+                None
+            };
+            self.renderer.scene(
+                &session.terrain,
+                player.eye(),
+                player.direction(),
+                self.settings.fov as f32,
+                DISTANCES[self.settings.distance] as f32,
+                hit,
+            );
+        } else {
+            let t = (get_time() as f32 * 0.032).sin();
+            let eye = vec3(115. + t * 3.6, 39., 139. - t * 1.6);
+            let forward = (vec3(56., 23., 59.) - eye).normalize();
+            self.renderer
+                .scene(&self.panorama, eye, forward, 47., 192., None);
+        }
+        let ui = Ui::new(&self.font);
+        let action = match self.page {
+            Page::Home => ui::home(&ui, &self.atlas),
+            Page::Create => ui::create(&ui, &mut self.menu),
+            Page::Worlds => ui::worlds(&ui, &mut self.menu, &self.worlds),
+            Page::Settings => ui::settings(&ui, &mut self.menu, &mut self.settings),
+            Page::Pause => ui::pause(&ui),
+            Page::Play => {
+                let s = self.session.as_ref().unwrap();
+                ui::hud(&ui, &self.atlas, s.slot, &s.name, s.help, &self.settings);
+                Action::None
+            }
+        };
+        if let Some((message, until)) = &self.notice {
+            if get_time() < *until {
+                let w = (ui.width(message, 15.) + 26.).min(ui.w - 12.);
+                ui.rect((ui.w - w) / 2., ui.h - 39., w, 32., ui::INK);
+                ui.center(message, ui.w / 2., ui.h - 18., 15., ui::GOLD);
+            }
+        }
+        if self.page == Page::Play && get_time() - self.last_save > 20. {
+            self.last_save = get_time();
+            if let Err(e) = self.persist() {
+                self.error(e);
+            }
+        }
+        match self.action(shortcut.unwrap_or(action)) {
+            Ok(exit) => exit,
+            Err(e) => {
+                self.error(e);
+                false
+            }
+        }
+    }
+}
