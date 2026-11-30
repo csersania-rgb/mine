@@ -1,7 +1,7 @@
 mod widgets;
 use crate::{
     blocks::{Block, PALETTE},
-    settings::{key_name, Settings, ACTIONS, DISTANCES, KEYS},
+    settings::{key_name, Settings, ACTIONS, DISTANCE_RANGE, KEYS},
     storage::Entry,
 };
 use macroquad::prelude::*;
@@ -14,6 +14,7 @@ pub enum Page {
     Worlds,
     Settings,
     Play,
+    Command,
     Pause,
 }
 
@@ -25,6 +26,8 @@ pub enum Action {
     Leave,
     Exit,
     SaveSettings,
+    ToggleFps,
+    RunCommand,
     Sound,
 }
 
@@ -37,9 +40,11 @@ pub struct Menu {
     pub seed_focus: bool,
     pub page: usize,
     pub dragging: bool,
+    pub dragging_distance: bool,
+    pub command: String,
 }
 
-pub fn home(ui: &Ui, atlas: &Texture2D) -> Action {
+pub fn home(ui: &Ui, atlas: &Texture2D, show_fps: bool) -> Action {
     ui.panorama_shade();
     let x = 58.;
     ui.cube(x + 11., 35., 11., Block::Grass, atlas);
@@ -59,6 +64,19 @@ pub fn home(ui: &Ui, atlas: &Texture2D) -> Action {
         return Action::Go(Page::Settings);
     }
     let y = ui.h - 48.;
+    if ui.small(
+        x + 129.,
+        y - 24.,
+        154.,
+        if show_fps {
+            "FPS · Вкл"
+        } else {
+            "FPS · Выкл"
+        },
+        show_fps,
+    ) {
+        return Action::ToggleFps;
+    }
     let hot = ui.hover(x, y - 16., 100., 28.);
     ui.line(vec2(x, y - 9.), vec2(x + 12., y - 9.), 1.7, MUTED);
     ui.line(vec2(x, y - 9.), vec2(x + 4., y - 13.), 1.7, MUTED);
@@ -91,6 +109,47 @@ fn field(ui: &Ui, x: f32, y: f32, w: f32, text: &str, hint: &str, focus: bool) {
     );
     if focus && (get_time() * 2.) as i32 % 2 == 0 {
         ui.rect(x + 12. + ui.width(text, 18.), y + 10., 2., 22., GOLD);
+    }
+}
+
+pub fn command_shortcut(line: &mut String) -> bool {
+    // Drain normal gameplay text so earlier keystrokes cannot enter the command.
+    while let Some(c) = get_char_pressed() {
+        if c == '/' {
+            line.clear();
+            line.push('/');
+            return true;
+        }
+    }
+    if is_key_pressed(KeyCode::Enter) {
+        line.clear();
+        return true;
+    }
+    false
+}
+
+pub fn command_line(ui: &Ui, line: &mut String) -> Action {
+    if is_key_pressed(KeyCode::Backspace) {
+        line.pop();
+    }
+    while let Some(c) = get_char_pressed() {
+        if !c.is_control()
+            && line.len() < 96
+            && ui.width(line, 18.) + ui.width(&c.to_string(), 18.) < ui.w - 72.
+        {
+            line.push(c);
+        }
+    }
+    let y = ui.h - 62.;
+    field(ui, 18., y, ui.w - 36., line, "/help", true);
+    if is_key_pressed(KeyCode::Enter) {
+        if line.trim().is_empty() {
+            Action::Go(Page::Play)
+        } else {
+            Action::RunCommand
+        }
+    } else {
+        Action::None
     }
 }
 
@@ -242,17 +301,21 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
     match menu.tab {
         0 => {
             ui.text("Дальность прорисовки", x, y + 150., 18., CREAM);
-            for (i, d) in DISTANCES.iter().enumerate() {
-                if ui.small(
-                    x + i as f32 * 134.,
-                    y + 168.,
-                    123.,
-                    &d.to_string(),
-                    s.distance == i,
-                ) {
-                    s.distance = i;
-                }
-            }
+            ui.right(
+                &format!("{} блоков", s.distance),
+                x + 526.,
+                y + 150.,
+                18.,
+                GOLD,
+            );
+            ui.slider(
+                x,
+                y + 182.,
+                526.,
+                &mut s.distance,
+                DISTANCE_RANGE,
+                &mut menu.dragging_distance,
+            );
             ui.text("Поле зрения", x, y + 250., 18., CREAM);
             ui.right(&format!("{}°", s.fov), x + 526., y + 250., 18., GOLD);
             ui.slider(x, y + 276., 526., &mut s.fov, (55, 95), &mut menu.dragging);
@@ -452,7 +515,7 @@ pub fn hud(
             format!("{f} {l} {b} {r}   Ходьба"),
             format!("{j}   Прыжок     {s}   Бег"),
             format!("{buttons}   Ломать / ставить"),
-            "F5   Камера     Esc   Пауза     F1   Подсказки".into(),
+            "/   Команды     F5   Камера     Esc   Пауза     F1   Подсказки".into(),
         ];
         let w = rows.iter().map(|t| ui.width(t, 14.)).fold(0.0, f32::max) + 28.;
         ui.rect(ui.w - w - 18., 18., w, 99., color_u8!(23, 32, 30, 194));

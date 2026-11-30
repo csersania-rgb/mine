@@ -164,6 +164,7 @@ fn saves_restore_modified_blocks_camera_and_slot_after_reopening() {
         edits: world.edits.clone(),
         pose: Some(player.pose()),
         slot: 3,
+        creative: false,
     };
     store.save("123", &save).unwrap();
     world.edit(pos, Block::Planks);
@@ -192,7 +193,8 @@ fn settings_round_trip_and_key_conflicts_swap() {
     let mut settings = Settings {
         volume: 22,
         sensitivity: 35,
-        distance: 3,
+        distance: 137,
+        show_fps: true,
         fov: 85,
         swap_mouse: true,
         ..store.settings().unwrap()
@@ -209,9 +211,9 @@ fn settings_round_trip_and_key_conflicts_swap() {
             restored.distance,
             restored.fov
         ),
-        (22, 35, 3, 85)
+        (22, 35, 137, 85)
     );
-    assert!(restored.swap_mouse);
+    assert!(restored.swap_mouse && restored.show_fps);
     assert_eq!(restored.keys, settings.keys);
 }
 
@@ -279,6 +281,7 @@ fn distant_chunks_unload_and_restore_edits_in_either_visit_order() {
                 edits: first.edits,
                 pose: Some(pose),
                 slot: 8,
+                creative: false,
             },
         )
         .unwrap();
@@ -334,6 +337,7 @@ fn continent_restores_edits_at_the_floor_ceiling_and_outer_edge() {
                 edits: world.edits,
                 pose: None,
                 slot: blocks::PALETTE.len() - 1,
+                creative: false,
             },
         )
         .unwrap();
@@ -395,4 +399,75 @@ fn save_survives_a_brief_windows_reader_lock() {
         store.save_settings(&settings).unwrap();
     });
     assert_eq!(store.settings().unwrap().volume, 23);
+}
+
+#[test]
+fn creative_flight_hovers_descends_and_survives_reopening_the_world() {
+    let (world, mut player) = platform();
+    let ground = player.feet;
+    player.command("  /cm  ");
+    player.command("/unknown");
+    assert!(player.creative);
+    for _ in 0..4 {
+        player.update(
+            &world,
+            &Motion {
+                jump: true,
+                ..still()
+            },
+            0.1,
+        );
+    }
+    let high = player.feet.y;
+    assert!(high > ground.y + 4.);
+    player.update(&world, &still(), 0.1);
+    assert_eq!(player.feet.y, high);
+    player.update(
+        &world,
+        &Motion {
+            sprint: true,
+            ..still()
+        },
+        0.1,
+    );
+    assert!(player.feet.y < high && player.feet.y > ground.y);
+    let mut session = game::Session::open(
+        "flight".into(),
+        Save {
+            version: 1,
+            name: "Полёт".into(),
+            seed: 8,
+            edits: world.edits,
+            pose: Some(player.pose()),
+            slot: 0,
+            creative: player.creative,
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store(dir.path().into());
+    session.save(&store).unwrap();
+    session = game::Session::open("flight".into(), store.load("flight").unwrap());
+    assert!(session.player.creative);
+    assert_eq!(session.player.feet, player.feet);
+    session.player.command("/cm");
+    for _ in 0..12 {
+        session.player.update(&session.world, &still(), 0.1);
+    }
+    assert!(session.player.grounded && !session.player.creative);
+    assert!((session.player.feet.y - ground.y).abs() < 0.01);
+}
+
+#[test]
+fn older_settings_and_worlds_keep_their_view_distance_and_walking_mode() {
+    for (index, blocks) in [48, 72, 104, 168].into_iter().enumerate() {
+        let settings: Settings =
+            serde_json::from_value(serde_json::json!({"distance":index})).unwrap();
+        assert_eq!(settings.distance, blocks);
+        assert!(!settings.show_fps);
+    }
+    let old: Save = serde_json::from_str(
+        r#"{"version":3,"name":"Test","seed":1,"edits":{},"pose":null,"slot":0}"#,
+    )
+    .unwrap();
+    assert!(!old.creative);
 }

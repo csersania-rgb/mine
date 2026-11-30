@@ -2,12 +2,26 @@ use macroquad::prelude::KeyCode;
 use serde::{Deserialize, Serialize};
 
 pub const ACTIONS: [&str; 6] = ["Вперёд", "Назад", "Влево", "Вправо", "Прыжок", "Бег"];
-pub const DISTANCES: [i32; 4] = [48, 72, 104, 168];
+pub const DISTANCE_RANGE: (i32, i32) = (48, 168);
+
+fn read_distance<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
+    let value = i32::deserialize(d)?;
+    // Earlier settings stored the index of one of four buttons.
+    Ok(match value {
+        0 => 48,
+        1 => 72,
+        2 => 104,
+        3 => 168,
+        blocks => blocks.clamp(DISTANCE_RANGE.0, DISTANCE_RANGE.1),
+    })
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
-    pub distance: usize,
+    #[serde(deserialize_with = "read_distance")]
+    pub distance: i32,
+    pub show_fps: bool,
     pub fov: i32,
     pub fullscreen: bool,
     pub volume: i32,
@@ -21,7 +35,8 @@ impl Default for Settings {
     fn default() -> Self {
         use KeyCode::*;
         Self {
-            distance: 2,
+            distance: 104,
+            show_fps: false,
             fov: 72,
             fullscreen: false,
             volume: 70,
@@ -34,7 +49,7 @@ impl Default for Settings {
 
 impl Settings {
     pub fn sanitize(&mut self) {
-        self.distance = self.distance.min(DISTANCES.len() - 1);
+        self.distance = self.distance.clamp(DISTANCE_RANGE.0, DISTANCE_RANGE.1);
         self.fov = self.fov.clamp(55, 95);
         self.volume = self.volume.clamp(0, 100);
         self.sensitivity = self.sensitivity.clamp(10, 100);

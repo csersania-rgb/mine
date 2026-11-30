@@ -26,6 +26,7 @@ pub struct Player {
     pub yaw: f32,
     pub pitch: f32,
     pub grounded: bool,
+    pub creative: bool,
     velocity_y: f32,
     step_distance: f32,
 }
@@ -42,6 +43,7 @@ impl Player {
             },
             pitch: -0.14,
             grounded: false,
+            creative: false,
             velocity_y: 0.0,
             step_distance: 0.0,
         };
@@ -127,11 +129,42 @@ impl Player {
         true
     }
 
+    pub fn command(&mut self, input: &str) -> &'static str {
+        match input.trim().to_ascii_lowercase().as_str() {
+            "/cm" => {
+                self.creative = !self.creative;
+                self.velocity_y = 0.;
+                self.step_distance = 0.;
+                if self.creative {
+                    "Креатив включён"
+                } else {
+                    "Креатив выключен"
+                }
+            }
+            "/help" => "/cm — переключить креатив",
+            _ => "Неизвестная команда. Введите /help",
+        }
+    }
+
     /// Small substeps keep the player from tunnelling through a block at low frame rates.
     pub fn update(&mut self, world: &World, motion: &Motion, dt: f32) -> bool {
         let dt = dt.clamp(0.0, 0.1);
         let steps = (dt * 120.0).ceil().max(1.0) as usize;
         let step = dt / steps as f32;
+        let heading = vec3(self.yaw.sin(), 0., -self.yaw.cos());
+        let horizontal = heading * motion.forward + heading.cross(Vec3::Y) * motion.strafe;
+        if self.creative {
+            let vertical = i32::from(motion.jump) - i32::from(motion.sprint);
+            let delta = (horizontal + Vec3::Y * vertical as f32).normalize_or_zero() * (11. * step);
+            let ceiling = world.landscape.top() as f32 + 2.;
+            self.grounded = false;
+            for _ in 0..steps {
+                self.move_axis(world, 0, delta.x);
+                self.move_axis(world, 2, delta.z);
+                self.move_axis(world, 1, delta.y.min(ceiling - self.feet.y));
+            }
+            return false;
+        }
         let water = world
             .get((self.feet + Vec3::Y * 0.65).floor().as_ivec3())
             .liquid();
@@ -142,10 +175,7 @@ impl Player {
         } else {
             4.25
         };
-        let heading = vec3(self.yaw.sin(), 0., -self.yaw.cos());
-        let walk = (heading * motion.forward + heading.cross(Vec3::Y) * motion.strafe)
-            .normalize_or_zero()
-            * speed;
+        let walk = horizontal.normalize_or_zero() * speed;
         if motion.jump && (self.grounded || water) {
             self.velocity_y = if water { 4.5 } else { 8.3 };
         }

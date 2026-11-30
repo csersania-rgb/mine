@@ -2,7 +2,7 @@ use crate::player::avatar::Avatar;
 use crate::{
     game::Session,
     render::{mesh::Terrain, Renderer, View},
-    settings::{Settings, DISTANCES},
+    settings::Settings,
     sounds::Sounds,
     storage::{timestamp, Entry, Save, Store},
     textures,
@@ -89,6 +89,7 @@ impl App {
             Page::Settings => {
                 self.menu.binding = None;
                 self.menu.dragging = false;
+                self.menu.dragging_distance = false;
             }
             Page::Play => {
                 if let Some(session) = &mut self.session {
@@ -124,6 +125,7 @@ impl App {
                     edits: Default::default(),
                     pose: None,
                     slot: 0,
+                    creative: false,
                 };
                 let session = Session::open(now.to_string(), save);
                 session.save(&self.store)?;
@@ -135,6 +137,17 @@ impl App {
                 let save = self.store.load(&id)?;
                 self.session = Some(Session::open(id, save));
                 self.last_save = get_time();
+                self.enter(Page::Play)?;
+            }
+            Action::ToggleFps => {
+                self.settings.show_fps = !self.settings.show_fps;
+                self.store.save_settings(&self.settings)?;
+            }
+            Action::RunCommand => {
+                if let Some(session) = &mut self.session {
+                    let message = session.player.command(&self.menu.command);
+                    self.notice = Some((message.into(), get_time() + 3.));
+                }
                 self.enter(Page::Play)?;
             }
             Action::SaveSettings => {
@@ -190,6 +203,7 @@ impl App {
                     self.pause();
                     shortcut = Some(Action::None);
                 }
+                Page::Command => shortcut = Some(Action::Go(Page::Play)),
                 Page::Pause => shortcut = Some(Action::Go(Page::Play)),
                 Page::Create | Page::Worlds => shortcut = Some(Action::Go(Page::Home)),
                 Page::Settings if self.menu.binding.is_some() => {
@@ -200,8 +214,14 @@ impl App {
             }
         }
 
+        if self.page == Page::Play
+            && shortcut.is_none()
+            && ui::command_shortcut(&mut self.menu.command)
+        {
+            shortcut = Some(Action::Go(Page::Command));
+        }
         if let Some(session) = &mut self.session {
-            if self.page == Page::Play {
+            if self.page == Page::Play && shortcut.is_none() {
                 session.update(&self.settings, &self.sounds, &self.atlas);
             }
             let player = &session.player;
@@ -223,7 +243,7 @@ impl App {
                     eye,
                     forward,
                     fov: self.settings.fov as f32,
-                    distance: DISTANCES[self.settings.distance] as f32,
+                    distance: self.settings.distance as f32,
                 },
                 hit,
                 Some(&avatar),
@@ -236,15 +256,19 @@ impl App {
             let look = start + basis * vec2(18.0, -24.0);
             let eye = vec3(view.x, 39.0, view.y);
             let forward = (vec3(look.x, 18.0, look.y) - eye).normalize();
-            self.panorama
-                .stream(&mut self.panorama_world, eye, 128, &self.atlas);
+            self.panorama.stream(
+                &mut self.panorama_world,
+                eye,
+                self.settings.distance,
+                &self.atlas,
+            );
             self.renderer.scene(
                 &self.panorama,
                 View {
                     eye,
                     forward,
                     fov: 47.,
-                    distance: 128.,
+                    distance: self.settings.distance as f32,
                 },
                 None,
                 None,
@@ -252,15 +276,25 @@ impl App {
         }
         let ui = Ui::new(&self.font);
         let action = match self.page {
-            Page::Home => ui::home(&ui, &self.atlas),
+            Page::Home => ui::home(&ui, &self.atlas, self.settings.show_fps),
             Page::Create => ui::create(&ui, &mut self.menu),
             Page::Worlds => ui::worlds(&ui, &mut self.menu, &self.worlds),
             Page::Settings => ui::settings(&ui, &mut self.menu, &mut self.settings),
             Page::Pause => ui::pause(&ui),
+            Page::Command => ui::command_line(&ui, &mut self.menu.command),
             Page::Play => {
                 let s = self.session.as_ref().unwrap();
                 ui::hud(&ui, &self.atlas, s.slot, &s.name, s.help, &self.settings);
                 if s.help {
+                    if s.player.creative {
+                        let hint = format!(
+                            "Полёт   {} ↑   {} ↓",
+                            crate::settings::key_name(self.settings.keys[4]),
+                            crate::settings::key_name(self.settings.keys[5])
+                        );
+                        ui.rect(18., 116., ui.width(&hint, 14.) + 24., 25., ui::INK);
+                        ui.text(&hint, 30., 134., 14., ui::GOLD);
+                    }
                     let p = s.player.feet.floor().as_ivec3();
                     let biome = s.world.biome(p.xz()).map_or("Остров", |b| b.name());
                     let info = format!("{}    {} / {} / {}", biome, p.x, p.y, p.z);
@@ -275,11 +309,22 @@ impl App {
                 Action::None
             }
         };
+        if self.settings.show_fps {
+            let label = format!("{} FPS", get_fps());
+            let width = ui.width(&label, 14.) + 16.;
+            let y = if self.page == Page::Command {
+                ui.h - 91.
+            } else {
+                ui.h - 36.
+            };
+            ui.rect(ui.w - width - 18., y, width, 23., ui::INK);
+            ui.right(&label, ui.w - 26., y + 16., 14., ui::CREAM);
+        }
         if let Some((message, until)) = &self.notice {
             if get_time() < *until {
                 let w = (ui.width(message, 15.) + 26.).min(ui.w - 12.);
-                ui.rect((ui.w - w) / 2., ui.h - 39., w, 32., ui::INK);
-                ui.center(message, ui.w / 2., ui.h - 18., 15., ui::GOLD);
+                ui.rect((ui.w - w) / 2., ui.h - 146., w, 32., ui::INK);
+                ui.center(message, ui.w / 2., ui.h - 125., 15., ui::GOLD);
             }
         }
         if self.page == Page::Play && get_time() - self.last_save > 20. {

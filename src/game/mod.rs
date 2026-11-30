@@ -2,7 +2,7 @@ use crate::{
     blocks::{Block, PALETTE},
     player::{Motion, Player},
     render::mesh::Terrain,
-    settings::{Settings, DISTANCES},
+    settings::Settings,
     sounds::Sounds,
     storage::{Save, Store},
     world::{
@@ -62,7 +62,8 @@ impl Session {
             }
         }
         let terrain = Terrain::new(&world);
-        let player = Player::spawn(&world, save.pose);
+        let mut player = Player::spawn(&world, save.pose);
+        player.creative = save.creative;
         Self {
             world,
             terrain,
@@ -92,10 +93,12 @@ impl Session {
                 edits: self.world.edits.clone(),
                 pose: Some(self.player.pose()),
                 slot: self.slot,
+                creative: self.player.creative,
             },
         )
     }
     pub fn resume(&mut self) {
+        clear_input_queue();
         self.ignore_delta = true;
         set_cursor_grab(true);
         show_mouse(false);
@@ -132,16 +135,17 @@ impl Session {
         (from, (eye + dir * reach - from).normalize_or_zero())
     }
     pub fn target(&self) -> Option<Hit> {
-        ray::cast(&self.world, self.player.eye(), self.player.direction(), 6.0)
+        ray::cast(
+            &self.world,
+            self.player.eye(),
+            self.player.direction(),
+            if self.player.creative { 12.0 } else { 6.0 },
+        )
     }
 
     pub fn update(&mut self, s: &Settings, sounds: &Sounds, atlas: &Texture2D) {
-        self.terrain.stream(
-            &mut self.world,
-            self.player.feet,
-            DISTANCES[s.distance],
-            atlas,
-        );
+        self.terrain
+            .stream(&mut self.world, self.player.feet, s.distance, atlas);
         let delta = -mouse_delta_position() * vec2(screen_width(), screen_height()) * 0.5;
         if !self.ignore_delta {
             let sensitivity = 0.00045 + s.sensitivity as f32 * 0.000035;
@@ -166,8 +170,12 @@ impl Session {
         }
         let traveled = (self.player.feet - previous).xz().length();
         self.stride += traveled * 3.4;
-        self.pace += ((traveled / get_frame_time().max(0.001) / 4.25).min(1.) - self.pace)
-            * (get_frame_time() * 13.).min(1.);
+        let pace = if self.player.creative {
+            0.
+        } else {
+            (traveled / get_frame_time().max(0.001) / 4.25).min(1.)
+        };
+        self.pace += (pace - self.pace) * (get_frame_time() * 13.).min(1.);
         if is_key_pressed(KeyCode::F5) {
             self.third_person = !self.third_person;
         }

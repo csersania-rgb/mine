@@ -15,6 +15,8 @@ pub struct Save {
     pub edits: Edits,
     pub pose: Option<Pose>,
     pub slot: usize,
+    #[serde(default)]
+    pub creative: bool,
 }
 
 pub struct Entry {
