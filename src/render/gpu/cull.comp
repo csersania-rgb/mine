@@ -1,0 +1,53 @@
+#version 430 core
+layout(local_size_x=64) in;
+struct Chunk {vec4 bounds; vec4 vertical; uvec4 draw;};
+layout(std430,binding=1) readonly buffer Chunks {Chunk chunks[];};
+layout(std430,binding=2) writeonly buffer Commands {uvec4 commands[];};
+layout(std430,binding=3) buffer Stats {uint visibleCount,frustumCount,occludedCount,triangleCount;};
+uniform mat4 VP;
+uniform vec3 Origin,Eye;
+uniform int Count,Shadow;
+uniform float Range;
+bool hits(vec3 point,vec3 lo,vec3 hi){
+    vec3 dir=point-Eye;
+    vec3 inv=1./mix(dir,vec3(1e-7),lessThan(abs(dir),vec3(1e-7)));
+    vec3 a=(lo-Eye)*inv,b=(hi-Eye)*inv;
+    vec3 n=min(a,b),f=max(a,b);
+    float t=max(max(n.x,n.y),n.z);
+    return t>0. && t<0.999 && t<min(min(f.x,f.y),f.z);
+}
+void main(){
+    int id=int(gl_GlobalInvocationID.x); if(id>=Count)return;
+    Chunk c=chunks[id];vec3 low=vec3(c.bounds.x,c.vertical.x,c.bounds.y);
+    vec3 high=low+vec3(c.bounds.z,c.vertical.y-c.vertical.x,c.bounds.z);
+    vec3 pts[8]; int outside=63;
+    for(int i=0;i<8;i++){
+        pts[i]=mix(low,high,vec3(i&1,(i>>1)&1,i>>2));
+        vec4 p=VP*vec4(pts[i]-Origin,1);
+        int bits=(p.x < -p.w ? 1:0)|(p.x>p.w?2:0)|(p.y < -p.w?4:0)|(p.y>p.w?8:0)|(p.z < -p.w?16:0)|(p.z>p.w?32:0);
+        outside &= bits;
+    }
+    bool visible=outside==0 && length(clamp(Eye.xz,low.xz,high.xz)-Eye.xz)<Range;
+    // Discard fully covered clipmap patches before issuing their draw commands.
+    float farthest=length(max(abs(low.xz-Eye.xz),abs(high.xz-Eye.xz)));
+    if(c.bounds.w < -512. && farthest < 140.) visible=false;
+    if(Shadow==0 && c.bounds.w >= -512. && Range>160. && length(clamp(Eye.xz,low.xz,high.xz)-Eye.xz)>=140.) visible=false;
+    bool inView=visible;
+    if(visible && Shadow==0){
+        vec3 mid=(low+high)*0.5;
+        for(int j=0;j<Count;j++){
+            vec4 b=chunks[j].bounds;
+            if(j==id || b.w<=-512.)continue;
+            vec3 lo=vec3(b.x,-512.,b.y)+0.02,hi=vec3(b.x+b.z,b.w,b.y+b.z)-0.02;
+            if(!hits(mid,lo,hi))continue;
+            bool covered=true;
+            for(int k=0;k<8;k++){if(!hits(pts[k],lo,hi)){covered=false;break;}}
+            if(covered){visible=false;break;}
+        }
+    }
+    if(Shadow==0){
+        if(visible){atomicAdd(visibleCount,1);atomicAdd(triangleCount,c.draw.x/3u);}
+        else if(inView)atomicAdd(occludedCount,1);else atomicAdd(frustumCount,1);
+    }
+    commands[id]=uvec4(c.draw.x,visible?1u:0u,c.draw.z,0u);
+}

@@ -1,10 +1,12 @@
 [package]
 name = "mine"
-version = "0.1.2"
+version = "0.12.2"
 edition = "2021"
 description = "Однопользовательская воксельная песочница"
 
 [dependencies]
+gl = "0.14"
+libloading = "0.8"
 macroquad = { version = "0.4.16", features = ["audio"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -18,3 +20,6 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
+
+[build-dependencies]
+cc = "1.12.0"

@@ -1,8 +1,16 @@
 use macroquad::prelude::KeyCode;
 use serde::{Deserialize, Serialize};
 
-pub const ACTIONS: [&str; 6] = ["Вперёд", "Назад", "Влево", "Вправо", "Прыжок", "Бег"];
-pub const DISTANCE_RANGE: (i32, i32) = (48, 168);
+pub const ACTIONS: [&str; 7] = [
+    "Вперёд",
+    "Назад",
+    "Влево",
+    "Вправо",
+    "Прыжок",
+    "Бег",
+    "Присесть",
+];
+pub const DISTANCE_RANGE: (i32, i32) = (48, 10_000);
 
 fn read_distance<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
     let value = i32::deserialize(d)?;
@@ -16,19 +24,41 @@ fn read_distance<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i32, D::Error
     })
 }
 
+#[derive(Default, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub enum Aa {
+    #[default]
+    Off,
+    Taa,
+    Smaa,
+    Msaa,
+}
+#[derive(Default, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub enum Upscale {
+    #[default]
+    Native,
+    Fsr,
+    Dlss,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
     #[serde(deserialize_with = "read_distance")]
     pub distance: i32,
     pub show_fps: bool,
+    pub fps_limit: u32,
+    pub aa: Aa,
+    pub upscale: Upscale,
+    pub dof: bool,
+    pub anisotropy: i32,
+    pub gi: bool,
     pub fov: i32,
     pub fullscreen: bool,
     pub volume: i32,
     pub sensitivity: i32,
     pub swap_mouse: bool,
     #[serde(with = "bindings")]
-    pub keys: [KeyCode; 6],
+    pub keys: [KeyCode; 7],
 }
 
 impl Default for Settings {
@@ -37,12 +67,18 @@ impl Default for Settings {
         Self {
             distance: 104,
             show_fps: false,
+            fps_limit: 120,
+            aa: Aa::Off,
+            upscale: Upscale::Native,
+            dof: false,
+            anisotropy: 4,
+            gi: true,
             fov: 72,
             fullscreen: false,
             volume: 70,
             sensitivity: 50,
             swap_mouse: false,
-            keys: [W, S, A, D, Space, LeftShift],
+            keys: [W, S, A, D, Space, LeftShift, LeftControl],
         }
     }
 }
@@ -50,6 +86,10 @@ impl Default for Settings {
 impl Settings {
     pub fn sanitize(&mut self) {
         self.distance = self.distance.clamp(DISTANCE_RANGE.0, DISTANCE_RANGE.1);
+        if self.fps_limit != 0 {
+            self.fps_limit = self.fps_limit.clamp(30, 360);
+        }
+        self.anisotropy = self.anisotropy.clamp(2, 16);
         self.fov = self.fov.clamp(55, 95);
         self.volume = self.volume.clamp(0, 100);
         self.sensitivity = self.sensitivity.clamp(10, 100);
@@ -125,18 +165,28 @@ pub fn key_name(key: KeyCode) -> &'static str {
 mod bindings {
     use super::*;
     use serde::{Deserializer, Serializer};
-    pub fn serialize<S: Serializer>(keys: &[KeyCode; 6], serializer: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer>(keys: &[KeyCode; 7], serializer: S) -> Result<S::Ok, S::Error> {
         keys.map(|key| KEYS.iter().find(|(k, _)| *k == key).unwrap().1)
             .serialize(serializer)
     }
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[KeyCode; 6], D::Error> {
-        let names = <[String; 6]>::deserialize(d)?;
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[KeyCode; 7], D::Error> {
+        let names = Vec::<String>::deserialize(d)?;
+        if !(6..=7).contains(&names.len()) {
+            return Err(serde::de::Error::custom("invalid bindings"));
+        }
         let mut keys = Settings::default().keys;
         for (i, name) in names.iter().enumerate() {
             keys[i] = KEYS
                 .iter()
                 .find(|(_, s)| *s == name)
                 .ok_or_else(|| serde::de::Error::custom("unknown key"))?
+                .0;
+        }
+        if names.len() == 6 && keys[..6].contains(&keys[6]) {
+            keys[6] = KEYS
+                .iter()
+                .find(|(key, _)| !keys[..6].contains(key))
+                .unwrap()
                 .0;
         }
         Ok(keys)

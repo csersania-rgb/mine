@@ -1,0 +1,14 @@
+#version 430 core
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=4) uniform sampler2D Color;layout(binding=5) uniform sampler2D Depth;
+layout(rgba16f,binding=0) writeonly uniform image2D InputColor;
+layout(r32f,binding=1) writeonly uniform image2D InputDepth;
+layout(rg16f,binding=2) writeonly uniform image2D Motion;
+uniform mat4 Inv,Prev;uniform vec3 Delta;
+void main(){
+ ivec2 p=ivec2(gl_GlobalInvocationID.xy),s=textureSize(Color,0);if(any(greaterThanEqual(p,s)))return;
+ vec2 uv=(p+.5)/s;float z=texelFetch(Depth,p,0).r;
+ vec4 world=Inv*vec4(uv*2.-1.,z*2.-1.,1.);vec4 last=Prev*vec4(world.xyz/world.w+Delta,1.);
+ vec2 mv=(last.xy/last.w*.5+.5-uv)*s;
+ imageStore(InputColor,p,texelFetch(Color,p,0));imageStore(InputDepth,p,vec4(z));imageStore(Motion,p,vec4(mv,0,0));
+}

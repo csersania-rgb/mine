@@ -28,6 +28,14 @@ fn surface(seed: u32, x: i32, z: i32, h: i32) -> Block {
         Block::Grass
     }
 }
+pub(super) fn overview(seed: u32, x: i32, z: i32) -> (i32, Block) {
+    let h = elevation(seed, x, z);
+    if h < SEA {
+        (SEA, Block::Water)
+    } else {
+        (h, surface(seed, x, z, h))
+    }
+}
 pub fn populate(world: &mut Chunk, seed: u32) {
     let origin = world.origin;
     for z in origin.y..origin.y + super::CHUNK {

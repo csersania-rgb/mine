@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub enum Block {
     #[default]
+    #[serde(alias = "Driftwood")]
     Air,
     Grass,
     Dirt,
@@ -14,7 +15,7 @@ pub enum Block {
     Water,
     FreshWater,
     Clay,
-    Driftwood,
+    PolishedObsidian,
     RedClay,
     Moss,
     Silt,
@@ -58,9 +59,10 @@ pub enum Block {
     Kimberlite,
     BirchLog,
     OakLeaves,
+    TallGrass,
 }
 
-pub const PALETTE: [Block; 52] = [
+pub const PALETTE: [Block; 53] = [
     Block::Grass,
     Block::Dirt,
     Block::Stone,
@@ -69,7 +71,7 @@ pub const PALETTE: [Block; 52] = [
     Block::Leaves,
     Block::Planks,
     Block::Clay,
-    Block::Driftwood,
+    Block::PolishedObsidian,
     Block::RedClay,
     Block::Moss,
     Block::Silt,
@@ -113,11 +115,12 @@ pub const PALETTE: [Block; 52] = [
     Block::Kimberlite,
     Block::BirchLog,
     Block::OakLeaves,
+    Block::TallGrass,
 ];
 
 impl Block {
     pub fn solid(self) -> bool {
-        self != Self::Air && !self.liquid()
+        !matches!(self, Self::Air | Self::TallGrass) && !self.liquid()
     }
     pub fn liquid(self) -> bool {
         matches!(self, Self::Water | Self::FreshWater)
@@ -136,7 +139,7 @@ impl Block {
             Self::Water => "Морская вода",
             Self::FreshWater => "Пресная вода",
             Self::Clay => "Глина",
-            Self::Driftwood => "Плавник",
+            Self::PolishedObsidian => "Полированный радужный обсидиан",
             Self::RedClay => "Красная глина",
             Self::Moss => "Мох",
             Self::Silt => "Ил",
@@ -180,6 +183,7 @@ impl Block {
             Self::Kimberlite => "Кимберлит",
             Self::BirchLog => "Берёза",
             Self::OakLeaves => "Листва",
+            Self::TallGrass => "Трава",
         }
     }
 
@@ -196,7 +200,7 @@ impl Block {
             Self::Planks => 8,
             Self::Water => 9,
             Self::Clay => 10,
-            Self::Driftwood => 11,
+            Self::PolishedObsidian => 11,
             Self::FreshWater => 12,
             Self::RedClay => 13,
             Self::Moss => 14,
@@ -242,6 +246,7 @@ impl Block {
             Self::BirchLog if normal_y != 0 => 57,
             Self::BirchLog => 54,
             Self::OakLeaves => 55,
+            Self::TallGrass => 56,
             Self::Air => 0,
         }
     }

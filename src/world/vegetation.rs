@@ -1,26 +1,52 @@
 use super::{
     noise::hash,
     regions::{self, Biome, Column, Region},
-    CHUNK, SEA,
+    CHUNK,
 };
 use crate::blocks::Block;
 use macroquad::prelude::*;
+
+pub(super) fn anchor(seed: u32, gx: i32, gz: i32, start: IVec2) -> Option<(IVec3, i32, bool, u32)> {
+    let r = hash(seed ^ 123, gx, gz);
+    let x = gx * 8 + (r % 7) as i32;
+    let z = gz * 8 + ((r >> 4) % 7) as i32;
+    let c = Column::at(seed, x, z);
+    let density = match c.biome {
+        Biome::Woodland => 85,
+        Biome::Taiga => 70,
+        Biome::Floodplain => 18,
+        Biome::Meadow => 9,
+        _ => 0,
+    };
+    if c.bed != c.level
+        || r % 100 >= density
+        || !matches!(c.surface, Block::Moss | Block::Grass)
+        || (ivec2(x, z) - start).abs().max_element() < 6
+    {
+        return None;
+    }
+    let pine = c.biome == Biome::Taiga || (c.biome == Biome::Woodland && r.is_multiple_of(4));
+    let feet = ivec3(x, c.bed + 1, z);
+    let h = if pine {
+        12 + (r % 7) as i32
+    } else {
+        8 + (r % 5) as i32
+    };
+    Some((feet, h, pine, r))
+}
 
 // Tree anchors are replayed in neighbours so entire branches survive streaming.
 pub(super) fn populate(region: &mut Region, origin: IVec2, seed: u32) {
     let start = regions::start(seed);
     for gz in (origin.y - 13).div_euclid(8)..=(origin.y + CHUNK + 6) / 8 {
         for gx in (origin.x - 13).div_euclid(8)..=(origin.x + CHUNK + 6) / 8 {
-            let r = hash(seed ^ 123, gx, gz);
-            let x = gx * 8 + (r % 7) as i32;
-            let z = gz * 8 + ((r >> 4) % 7) as i32;
-            let c = Column::at(seed, x, z);
-            let density = match c.biome {
-                Biome::Woodland => 85,
-                Biome::Taiga => 70,
-                Biome::Floodplain => 18,
-                Biome::Meadow => 9,
-                _ => 0,
+            let Some((feet, h, pine, r)) = anchor(seed, gx, gz, start) else {
+                continue;
+            };
+            let bark = if !pine && !r.is_multiple_of(3) {
+                Block::BirchLog
+            } else {
+                Block::Log
             };
             let mut place = |p: IVec3, b: Block| {
                 let local = p.xz() - origin;
@@ -36,32 +62,6 @@ pub(super) fn populate(region: &mut Region, origin: IVec2, seed: u32) {
                 } else {
                     region.objects.insert(p, b);
                 }
-            };
-            if c.surface == Block::Sand && c.bed >= SEA && c.bed < SEA + 3 && r % 100 < 17 {
-                for i in 0..3 {
-                    let pos = ivec3(x + i, c.bed + 1, z);
-                    let next = Column::at(seed, pos.x, pos.z);
-                    if next.surface != Block::Sand || next.bed != c.bed || next.level != c.bed {
-                        break;
-                    }
-                    place(pos, Block::Driftwood);
-                }
-            }
-            if r % 100 >= density
-                || !matches!(c.surface, Block::Moss | Block::Grass)
-                || (ivec2(x, z) - start).abs().max_element() < 6
-            {
-                continue;
-            }
-            let pine =
-                c.biome == Biome::Taiga || (c.biome == Biome::Woodland && r.is_multiple_of(4));
-            let birch = !pine && !r.is_multiple_of(3);
-            let bark = if birch { Block::BirchLog } else { Block::Log };
-            let feet = ivec3(x, c.bed + 1, z);
-            let h = if pine {
-                12 + (r % 7) as i32
-            } else {
-                8 + (r % 5) as i32
             };
             for y in 0..h {
                 place(feet + IVec3::Y * y, bark);

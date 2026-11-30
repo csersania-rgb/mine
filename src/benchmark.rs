@@ -1,0 +1,177 @@
+//! Repeatable render and chunk-streaming route, isolated from player saves.
+use crate::{
+    player::{avatar::Avatar, Player},
+    render::{mesh::Terrain, Renderer, View},
+    settings::{Aa, Settings, Upscale},
+    textures,
+    world::{Landscape, World, CHUNK},
+};
+use macroquad::prelude::*;
+use std::time::Instant;
+pub async fn run() {
+    let mut renderer = Renderer::new();
+    if !crate::render::gpu::active() {
+        eprintln!("Benchmark aborted: GPU backend unavailable");
+        return;
+    }
+    let args: Vec<_> = std::env::args().collect();
+    let option = |name| {
+        args.windows(2)
+            .find(|a| a[0] == name)
+            .map(|a| a[1].as_str())
+    };
+    let aa = match option("--aa") {
+        Some("taa") => Aa::Taa,
+        Some("smaa") => Aa::Smaa,
+        Some("msaa") => Aa::Msaa,
+        _ => Aa::Off,
+    };
+    let s = Settings {
+        distance: option("--distance")
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(104)
+            .clamp(48, 10000),
+        fps_limit: option("--fps-limit")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+        aa,
+        dof: args.iter().any(|v| v == "--dof"),
+        upscale: if args.iter().any(|v| v == "--fsr") {
+            Upscale::Fsr
+        } else {
+            Upscale::Native
+        },
+        ..Settings::default()
+    };
+    let crossing = option("--crossing");
+    let seed = if crossing.is_some() {
+        // Choose low terrain so the comparison is lit by direct sunlight.
+        (0..256)
+            .min_by_key(|&seed| {
+                let world = World::new(Landscape::Continent, seed, Default::default());
+                [-24, 0, 24]
+                    .iter()
+                    .flat_map(|dx| {
+                        [-24, 0, 24].map(|dz| world.overview(ivec2(63707 + dx, 64480 + dz)).0)
+                    })
+                    .max()
+            })
+            .unwrap()
+    } else {
+        41729
+    };
+    let mut world = World::new(Landscape::Continent, seed, Default::default());
+    let spawn = world.start_column();
+    world.load_neighbours(spawn / CHUNK);
+    let mut player = Player::spawn(&world, None);
+    if crossing.is_some() {
+        let centre = ivec2(63707, 64480);
+        world.load_neighbours(centre / CHUNK);
+        // A flat clay receiver and a stone canopy cast an identifiable shadow on both sides.
+        // This transient fixture never opens a player save.
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                world.load(centre / CHUNK + ivec2(dx, dz));
+            }
+        }
+        for z in -32..=5 {
+            for x in -30..=18 {
+                let at = ivec3(centre.x + x, 18, centre.y + z);
+                world.edit(at, crate::blocks::Block::Clay);
+                let top = (world.overview(at.xz()).0 + 24 - at.y).max(22);
+                for y in 1..=top {
+                    let solid = y == 7 && (-17..=-12).contains(&z) && (-6..=-1).contains(&x);
+                    world.edit(
+                        at + IVec3::Y * y,
+                        if solid {
+                            crate::blocks::Block::Stone
+                        } else {
+                            crate::blocks::Block::Air
+                        },
+                    );
+                }
+            }
+        }
+    }
+    let base = player.feet;
+    let mut terrain = Terrain::new(&world);
+    let atlas = textures::terrain();
+    let basis = world.start_basis();
+    let mut pacing = crate::FramePacer::default();
+    let mut times = Vec::new();
+    let mut frame = -1;
+    while frame < 360 {
+        let started = Instant::now();
+        let tick = frame.max(0) as f32;
+        let off = basis * vec2((tick * 0.012).sin() * 13., -tick * 0.28);
+        let xz = base.xz() + off;
+        player.feet = vec3(
+            xz.x,
+            world.overview(xz.as_ivec2()).0 as f32 + 1.05 + (tick / 360.) * 14.,
+            xz.y,
+        );
+        let d = basis * vec2(0.38, -0.92);
+        let forward = if crossing.is_some() {
+            player.feet = vec3(63707.5, 19.01, if frame < 0 { 64479.99 } else { 64480.01 });
+            vec3(0., -0.19, -1.).normalize()
+        } else {
+            vec3(d.x, -0.19, d.y).normalize()
+        };
+        let eye = player.eye();
+        terrain.stream(&mut world, eye, s.distance, &atlas);
+        let model = Avatar::new(&player, tick * 0.12, 0.6, false);
+        renderer.scene(
+            (&terrain, &world),
+            View {
+                eye,
+                forward,
+                fov: 72.,
+                distance: s.distance as f32,
+            },
+            None,
+            Some(&model),
+            &s,
+        );
+        if let Some(prefix) = crossing {
+            if terrain.settled() {
+                get_screen_data().export_png(&format!(
+                    "{prefix}-{}.png",
+                    if frame < 0 { "before" } else { "after" }
+                ));
+                if frame >= 0 {
+                    return;
+                }
+            }
+        }
+        if frame == -1 && terrain.settled() {
+            if let Some(file) = option("--capture") {
+                get_screen_data().export_png(file);
+            }
+        }
+        next_frame().await;
+        pacing.wait(started, s.fps_limit);
+        let now = Instant::now();
+        if frame >= 0 || terrain.settled() {
+            times.push(now);
+            frame += 1;
+        }
+    }
+    let mut ms: Vec<_> = times
+        .windows(2)
+        .map(|w| (w[1] - w[0]).as_secs_f64() * 1000.)
+        .collect();
+    ms.sort_by(f64::total_cmp);
+    let mean = ms.iter().sum::<f64>() / ms.len() as f64;
+    eprintln!(
+        "{}x{} distance={} {:?} {:?}: mean {:0.1} FPS, p99 {:0.2} ms, max {:0.2} ms; {}",
+        screen_width(),
+        screen_height(),
+        s.distance,
+        s.aa,
+        s.upscale,
+        1000. / mean,
+        ms[ms.len() * 99 / 100],
+        ms.last().unwrap(),
+        renderer.diagnostics().join(" / ")
+    );
+}

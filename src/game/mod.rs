@@ -19,7 +19,14 @@ pub fn edit_target(world: &mut World, player: &Player, hit: Hit, block: Block) -
         hit.cell
     } else {
         let face = hit.cell + hit.normal;
-        if player.occupies(face) || world.get(face).solid() {
+        if (block.solid() && player.occupies(face))
+            || world.get(face).solid()
+            || (block == Block::TallGrass
+                && !matches!(
+                    world.get(face - IVec3::Y),
+                    Block::Grass | Block::Moss | Block::Dirt
+                ))
+        {
             return None;
         }
         face
@@ -109,7 +116,7 @@ impl Session {
         if !self.third_person {
             return (eye, dir);
         }
-        let offset = -dir * 4.1 + Vec3::Y * 0.55 + dir.cross(Vec3::Y).normalize_or_zero() * 0.65;
+        let offset = -dir * 4.1;
         let mut from = eye;
         for i in 1..=32 {
             let p = eye + offset * (i as f32 / 32.);
@@ -128,11 +135,7 @@ impl Session {
             }
             from = p;
         }
-        let reach = self.target().map_or(6., |h| {
-            let face = h.cell.as_vec3() + Vec3::splat(0.5) + h.normal.as_vec3() * 0.5;
-            (face - eye).dot(h.normal.as_vec3()) / dir.dot(h.normal.as_vec3())
-        });
-        (from, (eye + dir * reach - from).normalize_or_zero())
+        (from, dir)
     }
     pub fn target(&self) -> Option<Hit> {
         ray::cast(
@@ -155,13 +158,14 @@ impl Session {
         }
         let entered = self.ignore_delta;
         self.ignore_delta = false;
-        let [forward, back, left, right, jump, sprint] = s.keys;
+        let [forward, back, left, right, jump, sprint, crouch] = s.keys;
         let active = |k| is_key_down(k) || is_key_pressed(k);
         let held = |k| i32::from(active(k)) as f32;
         let motion = Motion {
             strafe: held(right) - held(left),
             forward: held(forward) - held(back),
             sprint: active(sprint),
+            crouch: active(crouch),
             jump: active(jump),
         };
         let previous = self.player.feet;

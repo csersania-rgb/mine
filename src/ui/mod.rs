@@ -1,7 +1,7 @@
 mod widgets;
 use crate::{
     blocks::{Block, PALETTE},
-    settings::{key_name, Settings, ACTIONS, DISTANCE_RANGE, KEYS},
+    settings::{key_name, Settings, ACTIONS, KEYS},
     storage::Entry,
 };
 use macroquad::prelude::*;
@@ -13,6 +13,7 @@ pub enum Page {
     Create,
     Worlds,
     Settings,
+    Loading,
     Play,
     Command,
     Pause,
@@ -23,16 +24,17 @@ pub enum Action {
     Go(Page),
     Create,
     Load(String),
+    Delete(String),
     Leave,
     Exit,
     SaveSettings,
-    ToggleFps,
     RunCommand,
     Sound,
 }
 
 #[derive(Default)]
 pub struct Menu {
+    pub delete: Option<(String, String)>,
     pub tab: usize,
     pub binding: Option<usize>,
     pub name: String,
@@ -44,12 +46,12 @@ pub struct Menu {
     pub command: String,
 }
 
-pub fn home(ui: &Ui, atlas: &Texture2D, show_fps: bool) -> Action {
+pub fn home(ui: &Ui, atlas: &Texture2D) -> Action {
     ui.panorama_shade();
     let x = 58.;
     ui.cube(x + 11., 35., 11., Block::Grass, atlas);
     ui.text("Главное меню", x + 36., 52., 17., CREAM);
-    ui.right("v0.12", ui.w - 42., 52., 15., INK);
+    ui.right("v0.12.2", ui.w - 42., 60., 15., INK);
     let y = (ui.h - 336.) * 0.48;
     ui.wordmark(x, y, 10.);
     ui.text("Воксельная песочница", x + 2., y + 113., 22., CREAM);
@@ -64,19 +66,6 @@ pub fn home(ui: &Ui, atlas: &Texture2D, show_fps: bool) -> Action {
         return Action::Go(Page::Settings);
     }
     let y = ui.h - 48.;
-    if ui.small(
-        x + 129.,
-        y - 24.,
-        154.,
-        if show_fps {
-            "FPS · Вкл"
-        } else {
-            "FPS · Выкл"
-        },
-        show_fps,
-    ) {
-        return Action::ToggleFps;
-    }
     let hot = ui.hover(x, y - 16., 100., 28.);
     ui.line(vec2(x, y - 9.), vec2(x + 12., y - 9.), 1.7, MUTED);
     ui.line(vec2(x, y - 9.), vec2(x + 4., y - 13.), 1.7, MUTED);
@@ -229,6 +218,25 @@ pub fn create(ui: &Ui, menu: &mut Menu) -> Action {
 }
 
 pub fn worlds(ui: &Ui, menu: &mut Menu, list: &[Entry]) -> Action {
+    if let Some((id, name)) = menu.delete.clone() {
+        let (x, y) = ui.panel(540., 254., "Удалить мир?");
+        ui.text(&name, x, y + 95., 19., GOLD);
+        ui.text(
+            "Постройки и изменения этого мира будут потеряны.",
+            x,
+            y + 132.,
+            16.,
+            CREAM,
+        );
+        if ui.button(x, y + 168., 225., "Отмена", false) {
+            menu.delete = None;
+        }
+        if ui.button(x + 250., y + 168., 225., "Удалить мир", true) {
+            menu.delete = None;
+            return Action::Delete(id);
+        }
+        return Action::None;
+    }
     let (x, y) = ui.panel(540., 462., "Мои миры");
     if list.is_empty() {
         ui.text(
@@ -263,8 +271,12 @@ pub fn worlds(ui: &Ui, menu: &mut Menu, list: &[Entry]) -> Action {
             14.,
             MUTED,
         );
-        ui.right("Играть", x + 460., top + 34., 16., GOLD);
-        if ui.pressed(x, top, 480., 58.) {
+        if ui.small(x + 387., top + 11., 89., "Удалить", false) {
+            menu.delete = Some((item.id.clone(), item.name.clone()));
+            return Action::None;
+        }
+        ui.right("Играть", x + 373., top + 34., 16., GOLD);
+        if ui.pressed(x, top, 380., 58.) {
             return Action::Load(item.id.clone());
         }
     }
@@ -291,8 +303,11 @@ pub fn worlds(ui: &Ui, menu: &mut Menu, list: &[Entry]) -> Action {
 
 pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
     let (x, y) = ui.panel(586., 510., "Настройки");
-    for (i, title) in ["Графика", "Звук", "Управление"].iter().enumerate() {
-        if ui.small(x + i as f32 * 178., y + 75., 170., title, menu.tab == i) {
+    for (i, title) in ["Графика", "Звук", "Управление", "Эффекты"]
+        .iter()
+        .enumerate()
+    {
+        if ui.small(x + i as f32 * 133., y + 75., 127., title, menu.tab == i) {
             menu.tab = i;
             menu.binding = None;
         }
@@ -308,21 +323,50 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
                 18.,
                 GOLD,
             );
+            // A logarithmic scale retains precision at normal walking distances.
+            let mut t =
+                (1000.0 * (s.distance as f32 / 48.).ln() / (10000_f32 / 48.).ln()).round() as i32;
+            let previous = t;
             ui.slider(
                 x,
                 y + 182.,
                 526.,
-                &mut s.distance,
-                DISTANCE_RANGE,
+                &mut t,
+                (0, 1000),
                 &mut menu.dragging_distance,
             );
+            if t != previous {
+                s.distance = (48. * (10000_f32 / 48.).powf(t as f32 / 1000.)).round() as i32;
+            }
+            let limits = [30, 60, 90, 120, 144, 165, 240, 360, 0];
+            let caption = if s.fps_limit == 0 {
+                "Без лимита".into()
+            } else {
+                format!("{} FPS", s.fps_limit)
+            };
+            ui.text("Лимит кадров", x, y + 357., 18., CREAM);
+            if ui.small(x + 400., y + 335., 126., &caption, false) {
+                s.fps_limit = limits[(limits.iter().position(|v| *v == s.fps_limit).unwrap_or(2)
+                    + 1)
+                    % limits.len()];
+            }
+            ui.text("Счётчик FPS", x, y + 402., 18., CREAM);
+            if ui.small(
+                x + 400.,
+                y + 379.,
+                126.,
+                if s.show_fps { "Вкл" } else { "Выкл" },
+                s.show_fps,
+            ) {
+                s.show_fps = !s.show_fps;
+            }
             ui.text("Поле зрения", x, y + 250., 18., CREAM);
             ui.right(&format!("{}°", s.fov), x + 526., y + 250., 18., GOLD);
             ui.slider(x, y + 276., 526., &mut s.fov, (55, 95), &mut menu.dragging);
-            ui.text("Полный экран", x, y + 346., 18., CREAM);
+            ui.text("Полный экран", x, y + 312., 18., CREAM);
             if ui.small(
                 x + 400.,
-                y + 324.,
+                y + 290.,
                 126.,
                 if s.fullscreen { "Вкл" } else { "Выкл" },
                 s.fullscreen,
@@ -346,6 +390,98 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
                 result = Action::Sound;
             }
         }
+        3 if !crate::render::gpu::active() => {
+            ui.text(
+                "Для эффектов требуется OpenGL 4.3.",
+                x,
+                y + 160.,
+                18.,
+                CREAM,
+            );
+        }
+        3 => {
+            use crate::settings::{Aa, Upscale};
+            ui.text("Сглаживание", x, y + 151., 17., CREAM);
+            for (i, (mode, name)) in [
+                (Aa::Off, "Выкл"),
+                (Aa::Taa, "TAA"),
+                (Aa::Smaa, "SMAA"),
+                (Aa::Msaa, "MSAA 4×"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if s.upscale == Upscale::Dlss && crate::render::gpu::dlss_available() {
+                    if i == 0 {
+                        ui.text("Сглаживание DLSS", x + 195., y + 151., 16., GOLD);
+                    }
+                    continue;
+                }
+                if ui.small(x + 175. + i as f32 * 88., y + 130., 84., name, s.aa == mode) {
+                    s.aa = mode;
+                }
+            }
+            ui.text("Масштабирование", x, y + 207., 17., CREAM);
+            for (i, (mode, name)) in [
+                (Upscale::Native, "100 %"),
+                (Upscale::Fsr, "FSR 1"),
+                (Upscale::Dlss, "DLSS"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if mode == Upscale::Dlss && !crate::render::gpu::dlss_available() {
+                    ui.text(
+                        "DLSS · RTX",
+                        x + 191. + i as f32 * 116.,
+                        y + 206.,
+                        14.,
+                        MUTED,
+                    );
+                    continue;
+                }
+                if ui.small(
+                    x + 175. + i as f32 * 116.,
+                    y + 186.,
+                    109.,
+                    name,
+                    s.upscale == mode,
+                ) {
+                    s.upscale = mode;
+                }
+            }
+            ui.text("Анизотропия", x, y + 263., 17., CREAM);
+            for (i, value) in [2, 4, 8, 16].into_iter().enumerate() {
+                if ui.small(
+                    x + 175. + i as f32 * 88.,
+                    y + 242.,
+                    84.,
+                    &format!("{value}×"),
+                    s.anisotropy == value,
+                ) {
+                    s.anisotropy = value;
+                }
+            }
+            for (i, (title, value)) in [
+                ("Глубина резкости", &mut s.dof),
+                ("Непрямое освещение", &mut s.gi),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let top = y + 298. + i as f32 * 50.;
+                ui.text(title, x, top + 21., 17., CREAM);
+                if ui.small(
+                    x + 400.,
+                    top,
+                    126.,
+                    if *value { "Вкл" } else { "Выкл" },
+                    *value,
+                ) {
+                    *value = !*value;
+                }
+            }
+        }
         _ => {
             ui.text("Чувствительность мыши", x, y + 143., 18., CREAM);
             ui.right(
@@ -365,7 +501,7 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
             );
             for (i, action) in ACTIONS.iter().enumerate() {
                 let left = x + (i % 2) as f32 * 271.;
-                let top = y + 185. + (i / 2) as f32 * 44.;
+                let top = y + 185. + (i / 2) as f32 * 37.;
                 ui.text(action, left, top + 22., 16., CREAM);
                 let waiting = menu.binding == Some(i);
                 if ui.small(
@@ -436,14 +572,7 @@ pub fn pause(ui: &Ui) -> Action {
     Action::None
 }
 
-pub fn hud(
-    ui: &Ui,
-    atlas: &Texture2D,
-    slot: usize,
-    name: &str,
-    show_help: bool,
-    settings: &Settings,
-) {
+pub fn hud(ui: &Ui, atlas: &Texture2D, slot: usize, show_help: bool, settings: &Settings) {
     let (cx, cy) = (ui.w / 2., ui.h / 2.);
     ui.rect(cx - 6., cy - 1.5, 12., 3., INK);
     ui.rect(cx - 1.5, cy - 6., 3., 12., INK);
@@ -500,12 +629,8 @@ pub fn hud(
         color_u8!(23, 32, 30, 192),
     );
     ui.center(label, cx, y - 17., 17., CREAM);
-    let w = ui.width(name, 17.) + 32.;
-    ui.rect(18., 18., w, 33., color_u8!(23, 32, 30, 194));
-    ui.rect(18., 18., 3., 33., GOLD);
-    ui.text(name, 31., 40., 17., CREAM);
     if show_help {
-        let [f, b, l, r, j, s] = settings.keys.map(key_name);
+        let [f, b, l, r, j, s, _] = settings.keys.map(key_name);
         let buttons = if settings.swap_mouse {
             "ПКМ / ЛКМ"
         } else {
@@ -518,9 +643,16 @@ pub fn hud(
             "/   Команды     F5   Камера     Esc   Пауза     F1   Подсказки".into(),
         ];
         let w = rows.iter().map(|t| ui.width(t, 14.)).fold(0.0, f32::max) + 28.;
-        ui.rect(ui.w - w - 18., 18., w, 99., color_u8!(23, 32, 30, 194));
+        let offset = if settings.show_fps { 28. } else { 0. };
+        ui.rect(
+            ui.w - w - 18.,
+            18. + offset,
+            w,
+            99.,
+            color_u8!(23, 32, 30, 194),
+        );
         for (i, t) in rows.iter().enumerate() {
-            ui.text(t, ui.w - w - 4., 40. + i as f32 * 21., 14., CREAM);
+            ui.text(t, ui.w - w - 4., 40. + offset + i as f32 * 21., 14., CREAM);
         }
     }
 }

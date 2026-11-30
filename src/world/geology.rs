@@ -59,7 +59,7 @@ impl Geology {
                 _ => Limestone,
             },
             Province::Carbonate => match layer {
-                0..=12 => Gypsum,
+                0..=3 => Gypsum,
                 13..=23 => Halite,
                 24..=44 => Chalk,
                 45..=58 => Shale,

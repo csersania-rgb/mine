@@ -18,6 +18,7 @@ pub struct Motion {
     pub strafe: f32,
     pub forward: f32,
     pub sprint: bool,
+    pub crouch: bool,
     pub jump: bool,
 }
 
@@ -154,7 +155,7 @@ impl Player {
         let heading = vec3(self.yaw.sin(), 0., -self.yaw.cos());
         let horizontal = heading * motion.forward + heading.cross(Vec3::Y) * motion.strafe;
         if self.creative {
-            let vertical = i32::from(motion.jump) - i32::from(motion.sprint);
+            let vertical = i32::from(motion.jump) - i32::from(motion.crouch);
             let delta = (horizontal + Vec3::Y * vertical as f32).normalize_or_zero() * (11. * step);
             let ceiling = world.landscape.top() as f32 + 2.;
             self.grounded = false;
@@ -170,6 +171,8 @@ impl Player {
             .liquid();
         let speed = if water {
             3.1
+        } else if motion.crouch {
+            2.0
         } else if motion.sprint {
             7.2
         } else {
@@ -177,7 +180,13 @@ impl Player {
         };
         let walk = horizontal.normalize_or_zero() * speed;
         if motion.jump && (self.grounded || water) {
-            self.velocity_y = if water { 4.5 } else { 8.3 };
+            self.velocity_y = if water && world.get(self.eye().floor().as_ivec3()).liquid() {
+                4.5
+            } else if water {
+                9.6
+            } else {
+                8.3
+            };
         }
         let start = self.feet;
         for _ in 0..steps {

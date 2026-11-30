@@ -1,3 +1,4 @@
+use std::sync::Arc;
 mod generator;
 mod geology;
 mod legacy;
@@ -48,6 +49,7 @@ impl Landscape {
     }
 }
 
+#[derive(Clone)]
 struct Chunk {
     origin: IVec2,
     cells: Box<[Block]>,
@@ -80,6 +82,7 @@ impl Chunk {
     }
 }
 
+#[derive(Clone)]
 enum Resident {
     Old(Chunk),
     Region(regions::Region),
@@ -88,7 +91,7 @@ enum Resident {
 pub struct World {
     pub landscape: Landscape,
     seed: u32,
-    chunks: HashMap<IVec2, Resident>,
+    chunks: HashMap<IVec2, Arc<Resident>>,
     pub edits: Edits,
 }
 impl World {
@@ -147,7 +150,7 @@ impl World {
                 }
             }
         }
-        self.chunks.insert(key, chunk);
+        self.chunks.insert(key, Arc::new(chunk));
     }
     pub fn load_neighbours(&mut self, key: IVec2) {
         for z in -1..=1 {
@@ -155,6 +158,18 @@ impl World {
                 self.load(key + ivec2(x, z));
             }
         }
+    }
+    pub fn mesh_snapshot(&self, key: IVec2) -> Self {
+        let mut snapshot = Self::new(self.landscape, self.seed, Edits::new());
+        for z in -1..=1 {
+            for x in -1..=1 {
+                let k = key + ivec2(x, z);
+                if let Some(c) = self.chunks.get(&k) {
+                    snapshot.chunks.insert(k, Arc::clone(c));
+                }
+            }
+        }
+        snapshot
     }
     pub fn retain_near(&mut self, center: IVec2, radius: i32) {
         self.chunks
@@ -169,7 +184,7 @@ impl World {
         if !self.in_bounds(p) {
             return Block::Air;
         }
-        match self.chunks.get(&(p.xz() / CHUNK)) {
+        match self.chunks.get(&(p.xz() / CHUNK)).map(Arc::as_ref) {
             Some(Resident::Old(c)) => c.get(p),
             Some(Resident::Region(c)) => c.get(self.seed, p),
             None => Block::Air,
@@ -189,7 +204,7 @@ impl World {
         {
             return false;
         }
-        match self.chunks.get_mut(&(p.xz() / CHUNK)) {
+        match self.chunks.get_mut(&(p.xz() / CHUNK)).map(Arc::make_mut) {
             Some(Resident::Old(c)) => c.put(p, block),
             Some(Resident::Region(c)) => {
                 c.edits.insert(p, block);
@@ -197,13 +212,19 @@ impl World {
             None => return false,
         }
         self.edits.insert(self.index(p), block);
+        let above = p + IVec3::Y;
+        if !matches!(block, Block::Grass | Block::Dirt | Block::Moss)
+            && self.get(above) == Block::TallGrass
+        {
+            self.edit(above, Block::Air);
+        }
         true
     }
     fn region(&self, p: IVec2) -> Option<&regions::Region> {
         if p.min_element() < 0 {
             return None;
         }
-        match self.chunks.get(&(p / CHUNK)) {
+        match self.chunks.get(&(p / CHUNK)).map(Arc::as_ref) {
             Some(Resident::Region(c)) => Some(c),
             _ => None,
         }
@@ -211,9 +232,51 @@ impl World {
     pub fn biome(&self, p: IVec2) -> Option<Biome> {
         self.region(p).map(|r| r.column(p).biome)
     }
-    pub fn surface_biome(&self, cell: IVec3) -> Option<Biome> {
-        let c = self.region(cell.xz())?.column(cell.xz());
-        (cell.y == c.bed).then_some(c.biome)
+    pub fn tree_anchor(&self, gx: i32, gz: i32) -> Option<(IVec3, i32, bool, u32)> {
+        if self.landscape != Landscape::Continent {
+            return None;
+        }
+        vegetation::anchor(self.seed, gx, gz, self.start_column())
+    }
+    pub fn overview(&self, p: IVec2) -> (i32, Block) {
+        if p.min_element() < 0 || p.max_element() >= self.landscape.size() {
+            return (SEA, Block::Water);
+        }
+        match self.landscape {
+            Landscape::Continent => {
+                let c = regions::Column::at(self.seed, p.x, p.y);
+                (
+                    c.level,
+                    if c.level > c.bed {
+                        if c.level == SEA {
+                            Block::Water
+                        } else {
+                            Block::FreshWater
+                        }
+                    } else {
+                        c.surface
+                    },
+                )
+            }
+            Landscape::Classic => legacy::overview(self.seed, p.x, p.y),
+            Landscape::Watershed => generator::overview(self.seed, p.x, p.y),
+        }
+    }
+    pub fn solid_ceiling(&self, key: IVec2) -> i32 {
+        let Some(Resident::Region(r)) = self.chunks.get(&key).map(Arc::as_ref) else {
+            return self.landscape.bottom();
+        };
+        let origin = key * CHUNK;
+        let bed = (0..CHUNK * CHUNK)
+            .map(|i| r.column(origin + ivec2(i % CHUNK, i / CHUNK)).bed)
+            .min()
+            .unwrap();
+        r.edits
+            .iter()
+            .filter(|(_, b)| !b.solid())
+            .map(|(p, _)| p.y - 1)
+            .fold(bed, i32::min)
+            + 1
     }
     pub fn start_basis(&self) -> Mat2 {
         match self.landscape {
@@ -241,11 +304,13 @@ impl World {
     pub fn mesh_cells(&self, key: IVec2) -> Vec<IVec3> {
         let origin = key * CHUNK;
         let mut cells = Vec::new();
-        if let Some(Resident::Region(r)) = self.chunks.get(&key) {
+        if let Some(Resident::Region(r)) = self.chunks.get(&key).map(Arc::as_ref) {
             let mut extra = std::collections::HashSet::new();
             for dz in -1..=1 {
                 for dx in -1..=1 {
-                    if let Some(Resident::Region(near)) = self.chunks.get(&(key + ivec2(dx, dz))) {
+                    if let Some(Resident::Region(near)) =
+                        self.chunks.get(&(key + ivec2(dx, dz))).map(Arc::as_ref)
+                    {
                         for edit in near.edits.keys() {
                             for offset in [
                                 IVec3::ZERO,

@@ -82,7 +82,7 @@ impl Column {
         let (fx, fz) = (x as f32, z as f32);
         let n = |salt, scale| noise(seed ^ salt, fx / scale, fz / scale);
         let geo = Geology::at(seed, x, z);
-        let radius = ((local - vec2(1015.0, 1020.0)) / vec2(931., 913.)).length();
+        let radius = ((local - vec2(1015.0, 1020.0)) / vec2(965., 929.)).length();
         let coast =
             (1.0 - radius) * 885.0 + 94.0 * (n(48, 154.0) - 0.5) + 106.0 * (n(280, 443.0) - 0.5);
         let ridge = (1.0 - ((local.x - 740.0 - (n(51, 380.0) - 0.5) * 374.0) / 560.0).abs())
@@ -107,8 +107,9 @@ impl Column {
         )
         .length();
         let bank = (main - 4.6).min(branch - 2.4);
-        let stage = SEA + ((1910.0 - local.y.clamp(head, 1910.0)) / 32.0).floor() as i32;
-        let valley = stage as f32
+        let waterline = SEA as f32 + (1910.0 - local.y.clamp(head, 1910.0)) / 32.0;
+        let stage = waterline.floor() as i32;
+        let valley = waterline
             + (bank * 0.48).clamp(-3.5, 1.4)
             + (bank - 4.).max(0.) * (0.14 + n(805, 95.0) * 0.28)
             + (bank - 55.).max(0.) * 0.65;
@@ -182,6 +183,7 @@ impl Column {
     }
 }
 
+#[derive(Clone)]
 pub struct Region {
     columns: Vec<Column>,
     pub objects: HashMap<IVec3, Block>,
@@ -202,6 +204,27 @@ impl Region {
             highest,
         };
         super::vegetation::populate(&mut r, origin, seed);
+        for (i, c) in r.columns.iter().enumerate() {
+            if c.bed != c.level || !matches!(c.surface, Block::Grass | Block::Moss) {
+                continue;
+            }
+            let density = match c.biome {
+                Biome::Meadow => 55,
+                Biome::Steppe => 36,
+                Biome::Floodplain => 37,
+                Biome::Woodland => 22,
+                Biome::Taiga => 14,
+                _ => 0,
+            };
+            let x = origin.x + i as i32 % CHUNK;
+            let z = origin.y + i as i32 / CHUNK;
+            if hash(seed ^ 419, x, z) % 100 < density {
+                r.objects
+                    .entry(ivec3(x, c.bed + 1, z))
+                    .or_insert(Block::TallGrass);
+                r.highest = r.highest.max(c.bed + 1);
+            }
+        }
         r
     }
     pub fn column(&self, p: IVec2) -> Column {

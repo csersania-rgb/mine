@@ -5,6 +5,7 @@ use macroquad::prelude::*;
 pub struct Avatar {
     pub head: Mesh,
     pub body: Mesh,
+    pub legs: Mesh,
     pub show_head: bool,
 }
 
@@ -73,12 +74,17 @@ impl Avatar {
     pub fn new(p: &Player, stride: f32, pace: f32, show_head: bool) -> Self {
         let mut b = Builder::new(p);
         let swing = stride.sin() * pace;
+        let lift = (stride * 2.).cos() * 0.021 * pace;
         for side in [-1., 1.] {
-            let hip = vec3(side * 0.112, 0.86, 0.0);
-            let knee = vec3(side * 0.119, 0.49, -0.16 * swing * side - 0.035);
+            let hip = vec3(side * 0.112, 0.86 + lift, 0.0);
+            let knee = vec3(
+                side * 0.119,
+                0.49 + 0.065 * (stride.cos() * side).max(0.) * pace,
+                -0.20 * swing * side - 0.035,
+            );
             let foot = vec3(
                 side * 0.122,
-                0.13 + 0.085 * (side * swing).max(0.),
+                0.13 + 0.13 * (side * stride.cos()).max(0.) * pace,
                 -swing * side * 0.23,
             );
             b.segment(knee, hip, vec2(0.10, 0.112), vec2(0.13, 0.137), 0x434c4b);
@@ -91,6 +97,8 @@ impl Avatar {
                 0x4f3c31,
             );
         }
+        let legs = std::mem::replace(&mut b.mesh, Builder::new(p).mesh);
+        b.feet += Vec3::Y * lift;
         b.upright(
             vec3(0., 0.81, 0.),
             0.50,
@@ -153,6 +161,7 @@ impl Avatar {
             );
         }
         let mut h = Builder::new(p);
+        h.feet += Vec3::Y * lift;
         h.upright(
             vec3(0., 1.30, 0.),
             0.12,
@@ -198,6 +207,7 @@ impl Avatar {
             0xb97245,
         );
         Self {
+            legs,
             body: b.mesh,
             head: h.mesh,
             show_head,

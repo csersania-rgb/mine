@@ -115,6 +115,15 @@ fn site(seed: u32, x: i32, z: i32) -> (Column, Block) {
     (p, surface(seed, x, z, p, vec2(dx, dz).length() * 0.5))
 }
 
+pub(super) fn overview(seed: u32, x: i32, z: i32) -> (i32, Block) {
+    let (p, b) = site(seed, x, z);
+    let bed = p.bed.floor() as i32;
+    if p.water.liquid() && p.stage > bed {
+        (p.stage, p.water)
+    } else {
+        (bed, b)
+    }
+}
 pub(super) fn populate(chunk: &mut Chunk, seed: u32) {
     let origin = chunk.origin;
     // Sample the halo once so slope classification agrees on both sides of a seam.
@@ -172,24 +181,6 @@ fn decorations(chunk: &mut Chunk, seed: u32) {
             let z = gz * 6 + ((r >> 6) % 5) as i32;
             let (p, top) = site(seed, x, z);
             let y = p.bed.floor() as i32 + 1;
-            if top == Block::Sand && p.water == Block::Air && y <= SEA + 3 && r % 100 < 20 {
-                // Wave-deposited timber follows the local shoreline and rests on sand.
-                let along_x = (x - 510).abs() < (z - 508).abs();
-                for n in 0..2 + (r % 3) as i32 {
-                    let px = x + if along_x { n } else { 0 };
-                    let pz = z + if along_x { 0 } else { n };
-                    let pos = ivec3(px, y, pz);
-                    let floor = profile(seed, px, pz);
-                    if floor.bed.floor() as i32 + 1 != y
-                        || floor.water != Block::Air
-                        || floor.coast >= 8.0
-                    {
-                        break;
-                    }
-                    chunk.put(pos, Block::Driftwood);
-                }
-                continue;
-            }
             let cover = noise(seed ^ 845, x as f32 / 54.0, z as f32 / 54.0);
             if top != Block::Grass
                 || p.water != Block::Air
@@ -269,7 +260,7 @@ mod tests {
     #[test]
     fn deposits_and_vegetation_follow_the_local_terrain() {
         for seed in [33, 41729] {
-            let mut counts = [0; 5];
+            let mut counts = [0; 4];
             // Two transects cross the lower stream and shore, and the upland ridge.
             for (xs, zs) in [(25..37, 52..62), (17..27, 25..34)] {
                 for cz in zs {
@@ -294,13 +285,8 @@ mod tests {
                                     counts[2] += 1;
                                 }
                                 let above = c.get(surface + IVec3::Y);
-                                if above == Block::Driftwood {
-                                    counts[3] += 1;
-                                    assert_eq!(top, Block::Sand);
-                                    assert_eq!(p.water, Block::Air);
-                                }
                                 if above == Block::Log {
-                                    counts[4] += 1;
+                                    counts[3] += 1;
                                     assert_eq!(top, Block::Grass);
                                 }
                             }

@@ -26,6 +26,7 @@ pub struct App {
     menu: Menu,
     page: Page,
     last_save: f64,
+    debug: bool,
     notice: Option<(String, f64)>,
 }
 
@@ -37,7 +38,7 @@ impl App {
             .expect("embedded font");
         let store = Store::discover();
         let mut notice = None;
-        let settings = store.settings().unwrap_or_else(|e| {
+        let mut settings = store.settings().unwrap_or_else(|e| {
             notice = Some((
                 format!("Не удалось прочитать настройки · {e}"),
                 get_time() + 8.,
@@ -47,11 +48,17 @@ impl App {
         if settings.fullscreen {
             set_fullscreen(true);
         }
+        let renderer = Renderer::new();
+        if settings.upscale == crate::settings::Upscale::Dlss
+            && !crate::render::gpu::dlss_available()
+        {
+            settings.upscale = crate::settings::Upscale::Native;
+        }
         let panorama_world = World::new(Landscape::Continent, 41729, Default::default());
         Self {
             panorama: Terrain::new(&panorama_world),
             panorama_world,
-            renderer: Renderer::new(),
+            renderer,
             sounds: Sounds::load().await,
             atlas,
             font,
@@ -62,6 +69,7 @@ impl App {
             menu: Menu::default(),
             page: Page::Home,
             last_save: 0.,
+            debug: false,
             notice,
         }
     }
@@ -85,6 +93,7 @@ impl App {
             Page::Worlds => {
                 self.worlds = self.store.worlds()?;
                 self.menu.page = 0;
+                self.menu.delete = None;
             }
             Page::Settings => {
                 self.menu.binding = None;
@@ -131,17 +140,17 @@ impl App {
                 session.save(&self.store)?;
                 self.session = Some(session);
                 self.last_save = get_time();
-                self.enter(Page::Play)?;
+                self.enter(Page::Loading)?;
             }
             Action::Load(id) => {
                 let save = self.store.load(&id)?;
                 self.session = Some(Session::open(id, save));
                 self.last_save = get_time();
-                self.enter(Page::Play)?;
+                self.enter(Page::Loading)?;
             }
-            Action::ToggleFps => {
-                self.settings.show_fps = !self.settings.show_fps;
-                self.store.save_settings(&self.settings)?;
+            Action::Delete(id) => {
+                self.store.delete(&id)?;
+                self.enter(Page::Worlds)?;
             }
             Action::RunCommand => {
                 if let Some(session) = &mut self.session {
@@ -192,7 +201,14 @@ impl App {
         self.notice = Some((format!("Ошибка файла · {e}"), get_time() + 9.));
     }
 
+    pub fn fps_limit(&self) -> u32 {
+        self.settings.fps_limit
+    }
+
     pub fn frame(&mut self) -> bool {
+        if is_key_pressed(KeyCode::F3) && self.page != Page::Command {
+            self.debug = !self.debug;
+        }
         let escape = is_key_pressed(KeyCode::Escape);
         let mut shortcut = None;
         if is_quit_requested() {
@@ -224,6 +240,14 @@ impl App {
             if self.page == Page::Play && shortcut.is_none() {
                 session.update(&self.settings, &self.sounds, &self.atlas);
             }
+            if self.page == Page::Loading {
+                session.terrain.stream(
+                    &mut session.world,
+                    session.player.feet,
+                    self.settings.distance,
+                    &self.atlas,
+                );
+            }
             let player = &session.player;
             let hit = if self.page == Page::Play {
                 session.target()
@@ -237,17 +261,20 @@ impl App {
                 session.pace,
                 session.third_person && eye.distance(player.eye()) > 0.55,
             );
-            self.renderer.scene(
-                &session.terrain,
-                View {
-                    eye,
-                    forward,
-                    fov: self.settings.fov as f32,
-                    distance: self.settings.distance as f32,
-                },
-                hit,
-                Some(&avatar),
-            );
+            if self.page != Page::Loading {
+                self.renderer.scene(
+                    (&session.terrain, &session.world),
+                    View {
+                        eye,
+                        forward,
+                        fov: self.settings.fov as f32,
+                        distance: self.settings.distance as f32,
+                    },
+                    hit,
+                    Some(&avatar),
+                    &self.settings,
+                );
+            }
         } else {
             let t = (get_time() as f32 * 0.032).sin();
             let start = self.panorama_world.start_column().as_vec2();
@@ -263,7 +290,7 @@ impl App {
                 &self.atlas,
             );
             self.renderer.scene(
-                &self.panorama,
+                (&self.panorama, &self.panorama_world),
                 View {
                     eye,
                     forward,
@@ -272,11 +299,29 @@ impl App {
                 },
                 None,
                 None,
+                &self.settings,
             );
         }
         let ui = Ui::new(&self.font);
         let action = match self.page {
-            Page::Home => ui::home(&ui, &self.atlas, self.settings.show_fps),
+            Page::Loading => {
+                let s = self.session.as_ref().unwrap();
+                clear_background(ui::INK);
+                ui.center("Загрузка мира", ui.w * 0.5, ui.h * 0.5, 30., ui::CREAM);
+                ui.center(
+                    &s.terrain.diagnostics()[0],
+                    ui.w * 0.5,
+                    ui.h * 0.5 + 40.,
+                    16.,
+                    ui::GOLD,
+                );
+                if s.terrain.settled() {
+                    Action::Go(Page::Play)
+                } else {
+                    Action::None
+                }
+            }
+            Page::Home => ui::home(&ui, &self.atlas),
             Page::Create => ui::create(&ui, &mut self.menu),
             Page::Worlds => ui::worlds(&ui, &mut self.menu, &self.worlds),
             Page::Settings => ui::settings(&ui, &mut self.menu, &mut self.settings),
@@ -284,13 +329,19 @@ impl App {
             Page::Command => ui::command_line(&ui, &mut self.menu.command),
             Page::Play => {
                 let s = self.session.as_ref().unwrap();
-                ui::hud(&ui, &self.atlas, s.slot, &s.name, s.help, &self.settings);
+                ui::hud(
+                    &ui,
+                    &self.atlas,
+                    s.slot,
+                    s.help && !self.debug,
+                    &self.settings,
+                );
                 if s.help {
                     if s.player.creative {
                         let hint = format!(
                             "Полёт   {} ↑   {} ↓",
                             crate::settings::key_name(self.settings.keys[4]),
-                            crate::settings::key_name(self.settings.keys[5])
+                            crate::settings::key_name(self.settings.keys[6])
                         );
                         ui.rect(18., 116., ui.width(&hint, 14.) + 24., 25., ui::INK);
                         ui.text(&hint, 30., 134., 14., ui::GOLD);
@@ -309,16 +360,29 @@ impl App {
                 Action::None
             }
         };
-        if self.settings.show_fps {
-            let label = format!("{} FPS", get_fps());
-            let width = ui.width(&label, 14.) + 16.;
-            let y = if self.page == Page::Command {
-                ui.h - 91.
-            } else {
-                ui.h - 36.
-            };
-            ui.rect(ui.w - width - 18., y, width, 23., ui::INK);
-            ui.right(&label, ui.w - 26., y + 16., 14., ui::CREAM);
+        if self.debug || self.settings.show_fps {
+            let terrain = self.session.as_ref().map_or(&self.panorama, |s| &s.terrain);
+            let mut rows = vec![format!(
+                "{} FPS   {:.1} мс",
+                get_fps(),
+                get_frame_time() * 1000.
+            )];
+            if self.debug {
+                rows.extend(terrain.diagnostics());
+                rows.extend(self.renderer.diagnostics());
+                rows.push(format!(
+                    "{} × {}   {:?}   {:?}",
+                    screen_width() as i32,
+                    screen_height() as i32,
+                    self.settings.aa,
+                    self.settings.upscale
+                ));
+            }
+            let w = rows.iter().map(|v| ui.width(v, 14.)).fold(0., f32::max) + 20.;
+            ui.rect(ui.w - w - 12., 8., w, rows.len() as f32 * 20. + 6., ui::INK);
+            for (i, row) in rows.iter().enumerate() {
+                ui.right(row, ui.w - 22., 26. + i as f32 * 20., 14., ui::CREAM);
+            }
         }
         if let Some((message, until)) = &self.notice {
             if get_time() < *until {

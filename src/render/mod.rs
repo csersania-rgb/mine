@@ -1,4 +1,7 @@
+pub mod gpu;
+mod lod;
 pub mod mesh;
+mod packed;
 use crate::player::avatar::Avatar;
 use crate::world::{ray::Hit, SEA};
 use macroquad::{
@@ -14,6 +17,7 @@ pub struct View {
 }
 
 pub struct Renderer {
+    advanced: Option<gpu::Renderer>,
     sky: Material,
     terrain: Material,
     caster: Material,
@@ -34,9 +38,11 @@ impl Renderer {
             .expect("embedded shader")
         };
         let uniform = UniformDesc::new;
+        let advanced = gpu::Renderer::open();
+        let fallback_size = if advanced.is_some() { 1 } else { 2048 };
         let shadow = render_target_ex(
-            1024,
-            1024,
+            fallback_size,
+            fallback_size,
             RenderTargetParams {
                 sample_count: 1,
                 depth: true,
@@ -44,6 +50,7 @@ impl Renderer {
         );
         shadow.texture.set_filter(FilterMode::Nearest);
         Self {
+            advanced,
             shadow,
             caster: build(
                 include_str!("shadow.vert"),
@@ -89,13 +96,24 @@ impl Renderer {
         }
     }
 
+    pub fn diagnostics(&self) -> Vec<String> {
+        self.advanced.as_ref().map_or_else(
+            || vec!["OpenGL · базовый режим".into()],
+            gpu::Renderer::diagnostics,
+        )
+    }
     pub fn scene(
-        &self,
-        terrain: &Terrain,
+        &mut self,
+        (terrain, world): (&Terrain, &crate::world::World),
         view: View,
         target: Option<Hit>,
         avatar: Option<&Avatar>,
+        settings: &crate::settings::Settings,
     ) {
+        if let Some(gpu) = &mut self.advanced {
+            gpu.scene(terrain, world, &view, target, avatar, settings);
+            return;
+        }
         let View {
             eye,
             forward,
@@ -109,14 +127,14 @@ impl Renderer {
         let focus = (local_eye + forward * 8.).round();
         let sun = vec3(-0.48, 0.82, -0.56).normalize();
         let light = Camera3D {
-            position: focus + sun * 97.,
+            position: focus + sun * 220.,
             target: focus,
             up: Vec3::Y,
             aspect: Some(1.),
-            fovy: 70.,
+            fovy: 155.,
             projection: macroquad::camera::Projection::Orthographics,
             z_near: 0.1,
-            z_far: 194.,
+            z_far: 440.,
             render_target: Some(self.shadow.clone()),
             ..Default::default()
         };
@@ -124,8 +142,9 @@ impl Renderer {
         clear_background(WHITE);
         self.caster.set_uniform("Origin", origin);
         gl_use_material(&self.caster);
-        terrain.draw(eye, origin, light.matrix(), distance.min(122.));
+        terrain.draw(eye, origin, light.matrix(), distance.min(260.));
         if let Some(a) = avatar {
+            draw_mesh(&a.legs);
             draw_mesh(&a.body);
             draw_mesh(&a.head);
         }
@@ -148,7 +167,7 @@ impl Renderer {
             up: Vec3::Y,
             fovy: fov.to_radians(),
             z_near: 0.055,
-            z_far: 940.0,
+            z_far: distance.max(940.) * 1.15,
             ..Default::default()
         };
         set_camera(&camera);
@@ -172,10 +191,16 @@ impl Renderer {
         ] {
             draw_plane(vec3(x, water_y, z), vec2(w, h) * 0.5, None, ocean);
         }
+        for tile in terrain.horizon.tiles.values() {
+            for mesh in &tile.batches {
+                draw_mesh(mesh);
+            }
+        }
         terrain.draw(eye, origin, camera.matrix(), distance);
         if let Some(a) = avatar {
-            draw_mesh(&a.body);
+            draw_mesh(&a.legs);
             if a.show_head {
+                draw_mesh(&a.body);
                 draw_mesh(&a.head);
             }
         }
@@ -184,7 +209,7 @@ impl Renderer {
             draw_cube_wires(
                 (hit.cell.as_vec3() - origin) + Vec3::splat(0.5),
                 Vec3::splat(1.008),
-                Color::from_rgba(255, 247, 198, 255),
+                Color::from_rgba(232, 230, 203, 115),
             );
         }
         set_default_camera();

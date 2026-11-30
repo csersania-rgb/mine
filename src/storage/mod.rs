@@ -105,6 +105,15 @@ impl Store {
     pub fn save(&self, id: &str, save: &Save) -> io::Result<()> {
         write(&self.world_path(id), save)
     }
+    pub fn delete(&self, id: &str) -> io::Result<()> {
+        if Path::new(id).file_name().and_then(|n| n.to_str()) != Some(id) || id.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Некорректное имя файла мира",
+            ));
+        }
+        fs::remove_file(self.world_path(id))
+    }
     pub fn worlds(&self) -> io::Result<Vec<Entry>> {
         let dir = self.0.join("worlds");
         fs::create_dir_all(&dir)?;

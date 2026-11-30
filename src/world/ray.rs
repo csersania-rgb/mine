@@ -35,7 +35,7 @@ pub fn cast(world: &World, eye: Vec3, direction: Vec3, reach: f32) -> Option<Hit
             return None;
         }
         cell[axis] += step[axis];
-        if world.get(cell).solid() {
+        if world.get(cell).solid() || world.get(cell) == crate::blocks::Block::TallGrass {
             let mut normal = IVec3::ZERO;
             normal[axis] = -step[axis];
             return Some(Hit { cell, normal });

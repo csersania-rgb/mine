@@ -15,7 +15,7 @@ Needles|496f52|needles
 Planks|b28f65|planks
 Sea|689c9f|water
 Clay|a58a76|earth
-Driftwood|a69a7f|bark
+PolishedObsidian|231d2d|polished
 Stream|588b80|water
 RedClay|ab5539|earth
 Moss|4b6940|moss
@@ -64,16 +64,133 @@ N = 128
 Y, X = np.mgrid[:N, :N]
 
 
+def inclusions(rng, count, stretch=1.0):
+    """Periodic crystal grains, their centres and the distance to a grain edge."""
+    first = np.full((N, N), np.inf)
+    second = first.copy()
+    crystal = np.zeros((N, N))
+    for cx, cy, shade in rng.uniform(0, 1, (count, 3)):
+        dx = ((X / N - cx + 0.5) % 1 - 0.5) * stretch
+        dy = ((Y / N - cy + 0.5) % 1 - 0.5) / stretch
+        d = np.hypot(dx, dy) * np.sqrt(count)
+        closer = d < first
+        second = np.where(closer, first, np.minimum(second, d))
+        crystal = np.where(closer, shade, crystal)
+        first = np.minimum(first, d)
+    return crystal, first, second - first
+
+
+def geology(index, rgb, v, rng, grain, detail, mottling, field):
+    x, y = X / N, Y / N
+    wave = lambda a: np.sin(2 * np.pi * a)
+    if index in (10, 13):
+        # Compact clay with rubbed faces, fine drying cracks and iron staining.
+        _, _, edge = inclusions(rng, 35, 0.83)
+        rgb[:] = (145, 134, 119) if index == 10 else (147, 74, 56)
+        v = grain * 1.8 + field(5, 32) * 6 + mottling * 8 - 32 * np.exp(-edge * 55)
+    elif index in (11, 46):
+        arc = np.hypot(1.2 * wave(x), wave(y + 0.18 * wave(x)))
+        if index == 11:
+            bands = wave(arc * 0.85 + 0.25 * wave(x + y))
+            rgb[:] = (22, 19, 29)
+            rgb += np.maximum(0, bands)[..., None] * np.array([41, 20, 61])
+            rgb += np.exp(-abs(bands - .22) * 11)[..., None] * np.array([17, 53, 38])
+            v = 7 * wave(arc * 4.0) + grain * 0.8
+        else:
+            _, _, edge = inclusions(rng, 14)
+            rgb[:] = (30, 29, 34)
+            v = 13 * wave(arc * 1.9) + 26 * np.exp(-edge * 45) + detail * 2
+    elif index in (18, 19, 20, 60, 61, 62):
+        kind = (index - 18) % 3
+        phase = [12*y + .36*wave(x), 6*y + 2*x + .45*wave(2*x+y),
+                 10*y + .60*wave(x+y) + .19*wave(3*x)][kind]
+        if index >= 60:
+            phase = phase * 2 + wave(y)
+        v = grain*8 + detail*3 + wave(phase)*8 + 8*(wave(phase*3) > .8)
+    elif index in (21, 23, 24, 32):
+        if index == 21:
+            v = field(3, 61)*18 + wave(26*y + .13*wave(x))*11 + grain*3
+        elif index == 23:
+            v = field(3, 30)*17 + wave(11*y + .32*wave(2*x))*10 + mottling*8
+        elif index == 24:
+            shade, _, edge = inclusions(rng, 60, .8)
+            v = 32*(shade-.45) + 36*np.exp(-edge*36) + field(4, 35)*5
+        else:
+            fold = wave(6*y + 1.5*wave(x) + .34*wave(2*x+y))
+            v = 29*fold + 10*wave(14*y + 3*wave(x)) + grain*10
+    elif index in (22, 29, 30, 33, 44, 45, 53):
+        count={22:76,29:420,30:610,33:800,44:190,45:215,53:180}[index]
+        shade, radial, edge = inclusions(rng,count,1.28 if index in (22,45) else 1.)
+        if index == 22:
+            pebble = radial < np.minimum(.42 + shade*.12, radial+edge-.13)
+            colors=np.array([[159,148,132],[91,85,78],[160,120,97],[196,180,158]])
+            rgb[:] = (106,98,87)
+            rgb[pebble]=colors[(shade[pebble]*4).astype(int)]
+            v=grain*5 + detail*4 - 10*radial
+        elif index == 53:
+            rgb[:] = (74,88,74)
+            olivine=(radial < .22+.13*shade) & (edge>.18)
+            rgb[olivine]=[138,143,98]
+            v=detail*15 + grain*8 - (edge<.06)*14
+        elif index == 44:
+            rgb[:] = (62,64,65)
+            v=detail*4+grain*4-30*np.exp(-radial*radial*26)
+        elif index == 33:
+            rgb[:] = (195,185,173)
+            v=grain*8 + 13*(shade-.4) + 23*np.exp(-edge*19) + mottling*9
+        else:
+            palettes={29:[[47,46,45],[197,159,146],[209,200,184],[137,140,139]],
+                      30:[[50,53,55],[76,79,81],[188,191,184],[220,216,200]],
+                      45:[[38,45,44],[52,61,56],[75,81,71],[126,132,119]]}
+            rgb[:]=np.array(palettes[index])[(shade*4).astype(int)]
+            v=grain*7 + detail*7 - np.exp(-edge*22)*12
+    elif index in (25, 26, 27):
+        if index==25:
+            planes = field(12,12)
+            v = np.floor(planes*4)*7 + 26*(abs(wave(x*9 + y*2)) > .96) + grain*2
+        elif index==26:
+            rgb[:]=(212,207,192)
+            v=field(50,4)*12 + 13*wave(48*x+7*y+.45*wave(y)) + grain*2
+        else:
+            shade, radial, _ = inclusions(rng,180)
+            rgb[:]=(125,111,78)
+            rgb[(shade>.2)&(radial<.59)]=[225,190,55]
+            v=grain*4 + 29*(shade-.5) + detail*6
+    elif 35<=index<=43 or 47<=index<=52:
+        ore=np.array(rgb[0,0])
+        shade,radial,edge=inclusions(rng,60+(index%5)*35, .75+(index%4)*.23)
+        hosts={35:(95,92,86),36:(145,104,84),37:(100,89,70),38:(89,91,86),
+               39:(150,136,116),40:(133,133,123),41:(143,127,110),42:(172,163,147),
+               43:(119,116,112),47:(78,91,75),48:(85,84,82),49:(76,81,78),
+               50:(81,84,87),51:(129,117,104),52:(79,98,81)}
+        rgb[:]=hosts[index]
+        if index in (38,42,43,49):
+            mask=abs(mottling + .19*detail) < {38:.21,42:.062,43:.10,49:.07}[index]
+        elif index==37:
+            mask=(mottling>.03)&(radial<.72)
+            ore=ore[None,None,:]+wave(radial*4)[...,None]*np.array([14,29,18])
+        elif index in (40,50):
+            mask=(field(12,12)>.14)&(shade>.49)
+        elif index in (36,51):
+            mask=(mottling*.8+detail*.3)>.05
+        else:
+            mask=(shade>.40)&(radial<(.26 if index==52 else .50))
+        rgb[mask]=np.broadcast_to(ore,rgb.shape)[mask]
+        v=detail*9 + grain*5 + mask*(shade*30-10 + 23*np.exp(-edge*36))
+    return rgb, v
+
+
 def tile(index, base, style):
     rng = np.random.default_rng(1741 + index)
 
     def field(w, h):
-        coarse = Image.fromarray(rng.integers(0, 256, (h, w), dtype=np.uint8))
-        return (
-            np.asarray(coarse.resize((N, N), Image.Resampling.BICUBIC)).astype(float)
-            / 128
-            - 1
-        )
+        grid = rng.uniform(-1, 1, (h,w))
+        px, py = X*w/N, Y*h/N
+        ix, iy = px.astype(int), py.astype(int)
+        u, v = px-ix, py-iy
+        u, v = u*u*(3-2*u), v*v*(3-2*v)
+        return ((1-v)*((1-u)*grid[iy,ix]+u*grid[iy,(ix+1)%w])
+                + v*((1-u)*grid[(iy+1)%h,ix]+u*grid[(iy+1)%h,(ix+1)%w]))
 
     grain = field(128, 128)
     mottling = field(9, 9)
@@ -118,27 +235,42 @@ def tile(index, base, style):
         rgb[:] = [86, 83, 80]
         rgb[mask > 0.23] = color
         v += (mask > 0.48) * 24
+    rgb, v = geology(index, rgb, v, rng, grain, detail, mottling, field)
     result = Image.fromarray(
         np.clip(rgb + v[:, :, None], 0, 255).astype(np.uint8)
     ).convert("RGBA")
     draw = ImageDraw.Draw(result)
-    if style == "pebbles":
-        for _ in range(135):
-            x, y = rng.integers(-5, N, 2)
-            size = int(rng.integers(2, 10))
-            c = tuple(np.clip(color + rng.integers(-36, 40, 3), 0, 255).astype(int))
-            draw.ellipse(
-                (x, y, x + size, y + size * 0.65),
-                fill=c,
-                outline=tuple(max(0, k - 17) for k in c),
-            )
     if style in ("needles", "leaves"):
-        for _ in range(245):
-            x, y = rng.integers(0, N, 2)
-            if style == "leaves":
-                draw.ellipse((x, y, x + 4, y + 3), fill=(0, 0, 0, 0))
-            else:
-                draw.line((x, y, x + 3, y + 4), fill=(0, 0, 0, 0), width=2)
+        # Overlapping twigs with paired needles or folded broad leaves.
+        for _ in range(92):
+            px, py = rng.integers(0, N, 2)
+            angle=rng.uniform(0,2*np.pi)
+            tangent=np.array([np.cos(angle),np.sin(angle)])
+            normal=np.array([-tangent[1],tangent[0]])
+            length=rng.uniform(12,32)
+            for ox in (-N,0,N):
+                for oy in (-N,0,N):
+                    root=np.array([px+ox,py+oy])
+                    if np.any(root < -36) or np.any(root > N+36): continue
+                    draw.line([tuple(root),tuple(root+tangent*length)], fill=(66,65,39,255))
+                    for j in range(2,9):
+                        stem=root+tangent*length*j/10
+                        for sign in (-1,1):
+                            tip=stem+tangent*4+normal*sign*(10-j*.55)
+                            light=int(rng.integers(4,24))
+                            color=(57+light,84+light,47+light//2,255)
+                            if style=="needles":
+                                draw.line([tuple(stem),tuple(tip)],fill=color,width=2)
+                            else:
+                                mid=(stem+tip)*.5
+                                draw.polygon([tuple(stem),tuple(mid+tangent*2.7),tuple(tip),tuple(mid-tangent*2.8)], fill=color)
+    if style in ("grass","sandstone") or index in (18,19,20,60,61,62):
+        # Give rotated neighbours a matching border while retaining their individual centres.
+        pixels=np.array(result)
+        edge=np.minimum.reduce([X,Y,N-1-X,N-1-Y])
+        weight=np.clip(edge/6.,0,1)[...,None]
+        pixels[...,:3]=weight*pixels[...,:3]+(1-weight)*color[:3]
+        result=Image.fromarray(pixels)
     return result
 
 
@@ -160,6 +292,8 @@ def atlas():
         )
     tiles.append(grass)
     tiles.append(tile(57, "d6b787", "rings"))
+    tiles += [tile(58,"839951","grass"),tile(59,"90a15a","grass")]
+    tiles += [tile(60+i, MATERIALS[18+i].split("|")[1],"sandstone") for i in range(3)]
     for i, img in enumerate(tiles):
         x, y = i % 8, i // 8
         sheet.paste(img, (x * N, y * N))

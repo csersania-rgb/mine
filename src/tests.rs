@@ -39,6 +39,7 @@ fn still() -> Motion {
         strafe: 0.0,
         forward: 0.0,
         sprint: false,
+        crouch: false,
         jump: false,
     }
 }
@@ -239,7 +240,7 @@ fn distant_chunks_unload_and_restore_edits_in_either_visit_order() {
     let distant = key - ivec2(9, 17);
     let p = ivec3(key.x * CHUNK + 15, 57, key.y * CHUNK);
     first.load_neighbours(key);
-    assert!(first.edit(p, Block::Driftwood));
+    assert!(first.edit(p, Block::Planks));
     assert!(first.edit(p + IVec3::X, Block::Clay));
     let before = |world: &World, key: IVec2| {
         let mut hash = 0_u64;
@@ -287,7 +288,7 @@ fn distant_chunks_unload_and_restore_edits_in_either_visit_order() {
         .unwrap();
     let mut session = game::Session::open("stream".into(), store.load("stream").unwrap());
     assert_eq!(session.player.feet.to_array(), pose.feet);
-    assert_eq!(session.world.get(p), Block::Driftwood);
+    assert_eq!(session.world.get(p), Block::Planks);
     assert_eq!(session.world.get(p + IVec3::X), Block::Clay);
     session.world.load_neighbours(distant);
     assert_eq!(before(&session.world, distant), away_checksum);
@@ -425,7 +426,7 @@ fn creative_flight_hovers_descends_and_survives_reopening_the_world() {
     player.update(
         &world,
         &Motion {
-            sprint: true,
+            crouch: true,
             ..still()
         },
         0.1,
@@ -470,4 +471,86 @@ fn older_settings_and_worlds_keep_their_view_distance_and_walking_mode() {
     )
     .unwrap();
     assert!(!old.creative);
+}
+
+#[test]
+fn grass_can_be_picked_replanted_and_removed_with_its_support() {
+    let (mut world, player) = platform();
+    let p = ivec3(6, 51, 8);
+    world.edit(p, Block::Dirt);
+    let hit = ray::Hit {
+        cell: p,
+        normal: IVec3::Y,
+    };
+    assert_eq!(
+        game::edit_target(&mut world, &player, hit, Block::TallGrass),
+        Some(p + IVec3::Y)
+    );
+    assert!(!world.obstructs(p + IVec3::Y));
+    let hit = ray::cast(&world, p.as_vec3() + vec3(0.5, 3., 0.5), Vec3::NEG_Y, 4.).unwrap();
+    assert_eq!(hit.cell, p + IVec3::Y);
+    world.edit(p, Block::Air);
+    assert_eq!(world.get(hit.cell), Block::Air);
+    assert_eq!(
+        serde_json::from_str::<Block>(r#""Driftwood""#).unwrap(),
+        Block::Air
+    );
+}
+
+#[test]
+fn swimmer_can_jump_onto_a_bank() {
+    let (mut world, mut player) = platform();
+    for z in 19..26 {
+        for y in 51..=52 {
+            world.edit(ivec3(6, y, z), Block::FreshWater);
+        }
+    }
+    for z in 13..19 {
+        for y in 51..=53 {
+            world.edit(ivec3(6, y, z), Block::Clay);
+        }
+    }
+    player.feet = vec3(6.5, 51.2, 19.5);
+    for _ in 0..55 {
+        player.update(
+            &world,
+            &Motion {
+                jump: true,
+                forward: 1.,
+                ..still()
+            },
+            1. / 60.,
+        );
+    }
+    assert!(
+        player.feet.z < 18.7 && player.feet.y >= 54.,
+        "feet {:?}",
+        player.feet
+    );
+}
+
+#[test]
+fn delete_removes_only_the_selected_save_and_old_controls_gain_crouch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store(dir.path().into());
+    let save = Save {
+        version: 3,
+        name: "A".into(),
+        seed: 0,
+        edits: Default::default(),
+        pose: None,
+        slot: 0,
+        creative: false,
+    };
+    store.save("1", &save).unwrap();
+    store.save("2", &save).unwrap();
+    assert!(store.delete("../settings").is_err());
+    store.delete("1").unwrap();
+    assert_eq!(store.worlds().unwrap()[0].id, "2");
+    assert!(store.load("1").is_err());
+    let settings: Settings =
+        serde_json::from_str(r#"{"keys":["S","W","A","D","Space","LeftShift"]}"#).unwrap();
+    assert_eq!(settings.keys[0], KeyCode::S);
+    assert_eq!(settings.keys[6], KeyCode::LeftControl);
+    assert_eq!(settings.fps_limit, 120);
 }
