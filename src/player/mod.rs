@@ -1,4 +1,4 @@
-use crate::{blocks::Block, world::World};
+use crate::world::World;
 use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +33,11 @@ impl Player {
     pub fn spawn(world: &World, pose: Option<Pose>) -> Self {
         let mut player = Self {
             feet: world.spawn(),
-            yaw: 2.4,
+            yaw: if world.landscape == crate::world::Landscape::Classic {
+                2.4
+            } else {
+                0.60
+            },
             pitch: -0.14,
             grounded: false,
             velocity_y: 0.0,
@@ -127,7 +131,9 @@ impl Player {
         let dt = dt.clamp(0.0, 0.1);
         let steps = (dt * 120.0).ceil().max(1.0) as usize;
         let step = dt / steps as f32;
-        let water = world.get((self.feet + Vec3::Y * 0.65).floor().as_ivec3()) == Block::Water;
+        let water = world
+            .get((self.feet + Vec3::Y * 0.65).floor().as_ivec3())
+            .liquid();
         let speed = if water {
             3.1
         } else if motion.sprint {

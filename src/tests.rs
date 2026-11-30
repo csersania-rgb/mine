@@ -4,10 +4,20 @@ use macroquad::prelude::*;
 use player::{Motion, Player, Pose};
 use settings::Settings;
 use storage::{Save, Store};
-use world::{ray, World};
+use world::{ray, Edits, Landscape, World, CHUNK};
+
+fn classic(seed: u32, edits: Edits) -> World {
+    let mut world = World::new(Landscape::Classic, seed, edits);
+    for z in 0..128 / CHUNK {
+        for x in 0..128 / CHUNK {
+            world.load(ivec2(x, z));
+        }
+    }
+    world
+}
 
 fn platform() -> (World, Player) {
-    let mut world = World::generate(8, Default::default());
+    let mut world = classic(8, Default::default());
     for z in 2..32 {
         for x in 2..12 {
             world.edit(ivec3(x, 50, z), Block::Stone);
@@ -36,10 +46,10 @@ fn still() -> Motion {
 #[test]
 fn seeds_reproduce_the_island_and_change_the_coast() {
     let sample = |seed| {
-        let world = World::generate(seed, Default::default());
+        let world = classic(seed, Default::default());
         let mut cells = Vec::new();
-        for x in (0..world::SIZE).step_by(7) {
-            for z in (0..world::SIZE).step_by(7) {
+        for x in (0..world.landscape.size()).step_by(7) {
+            for z in (0..world.landscape.size()).step_by(7) {
                 for y in 0..world::HEIGHT {
                     cells.push(world.get(ivec3(x, y, z)));
                 }
@@ -167,7 +177,7 @@ fn saves_restore_modified_blocks_camera_and_slot_after_reopening() {
     let loaded = store.load("123").unwrap();
     assert_eq!(loaded.name, "Первый остров");
     assert_eq!(loaded.slot, 6);
-    let world = World::generate(loaded.seed, loaded.edits);
+    let world = classic(loaded.seed, loaded.edits);
     assert_eq!(world.get(pos), Block::Planks);
     assert_eq!(world.get(pos - IVec3::Y), Block::Air);
     let resumed = Player::spawn(&world, loaded.pose);
@@ -203,4 +213,85 @@ fn settings_round_trip_and_key_conflicts_swap() {
     );
     assert!(restored.swap_mouse);
     assert_eq!(restored.keys, settings.keys);
+}
+
+#[test]
+fn legacy_snapshot() {
+    let mut hash = 14695981039346656037_u64;
+    let w = classic(41729, Default::default());
+    for z in 0..128 {
+        for x in 0..128 {
+            for y in 0..64 {
+                hash = (hash ^ w.get(ivec3(x, y, z)) as u64).wrapping_mul(1099511628211);
+            }
+        }
+    }
+    assert_eq!(hash, 9260985498888411323);
+}
+
+#[test]
+fn distant_chunks_unload_and_restore_edits_in_either_visit_order() {
+    let seed = 738;
+    let mut first = World::new(Landscape::Watershed, seed, Default::default());
+    let key = first.start_column() / CHUNK;
+    let distant = key - ivec2(9, 17);
+    let p = ivec3(key.x * CHUNK + 15, 57, key.y * CHUNK);
+    first.load_neighbours(key);
+    assert!(first.edit(p, Block::Driftwood));
+    assert!(first.edit(p + IVec3::X, Block::Clay));
+    let before = |world: &World, key: IVec2| {
+        let mut hash = 0_u64;
+        for z in 0..CHUNK {
+            for x in 0..CHUNK {
+                for y in 0..world::HEIGHT {
+                    hash = hash.wrapping_mul(1099511628211)
+                        ^ world.get(ivec3(key.x * CHUNK + x, y, key.y * CHUNK + z)) as u64;
+                }
+            }
+        }
+        hash
+    };
+    let home_checksum = before(&first, key);
+    first.retain_near(distant, 4);
+    first.load_neighbours(distant);
+    assert!(first.obstructs(p));
+    assert_eq!(first.get(p), Block::Air);
+    assert!(!first.edit(p, Block::Stone));
+    let away_checksum = before(&first, distant);
+    first.load_neighbours(key);
+    assert_eq!(before(&first, key), home_checksum);
+    assert_eq!(first.get(p + IVec3::X), Block::Clay);
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store(dir.path().into());
+    let pose = Pose {
+        feet: [p.x as f32 + 0.5, 58.001, p.z as f32 + 0.5],
+        pitch: 0.0,
+        yaw: 0.4,
+    };
+    store
+        .save(
+            "stream",
+            &Save {
+                version: 2,
+                name: "Тест".into(),
+                seed,
+                edits: first.edits,
+                pose: Some(pose),
+                slot: 8,
+            },
+        )
+        .unwrap();
+    let mut session = game::Session::open("stream".into(), store.load("stream").unwrap());
+    assert_eq!(session.player.feet.to_array(), pose.feet);
+    assert_eq!(session.world.get(p), Block::Driftwood);
+    assert_eq!(session.world.get(p + IVec3::X), Block::Clay);
+    session.world.load_neighbours(distant);
+    assert_eq!(before(&session.world, distant), away_checksum);
+    let mut reordered = World::new(Landscape::Watershed, seed, session.world.edits.clone());
+    reordered.load_neighbours(distant);
+    reordered.load_neighbours(key);
+    assert_eq!(before(&reordered, key), home_checksum);
+    session.save(&store).unwrap();
+    assert_eq!(store.load("stream").unwrap().version, 2);
 }

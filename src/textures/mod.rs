@@ -12,7 +12,9 @@ pub fn terrain() -> Texture2D {
 }
 
 pub fn uv(tile: usize) -> [Vec2; 4] {
-    let l = (tile as f32 * 16.0 + 0.15) / 160.0;
-    let r = (tile as f32 * 16.0 + 15.85) / 160.0;
-    [vec2(l, 0.01), vec2(r, 0.01), vec2(r, 0.99), vec2(l, 0.99)]
+    let l = (tile as f32 * 16.0 + 0.15) / (13.0 * 16.0);
+    let r = (tile as f32 * 16.0 + 15.85) / (13.0 * 16.0);
+    let top = 0.15 / 17.0;
+    let bottom = 15.85 / 17.0;
+    [vec2(l, top), vec2(r, top), vec2(r, bottom), vec2(l, bottom)]
 }

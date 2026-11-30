@@ -2,12 +2,12 @@ use crate::{
     blocks::{Block, PALETTE},
     player::{Motion, Player},
     render::mesh::Terrain,
-    settings::Settings,
+    settings::{Settings, DISTANCES},
     sounds::Sounds,
     storage::{Save, Store},
     world::{
         ray::{self, Hit},
-        World,
+        Landscape, World, CHUNK,
     },
 };
 use macroquad::prelude::*;
@@ -40,9 +40,24 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn open(id: String, save: Save, atlas: &Texture2D) -> Self {
-        let world = World::generate(save.seed, save.edits);
-        let terrain = Terrain::new(&world, atlas);
+    pub fn open(id: String, save: Save) -> Self {
+        let landscape = if save.version == 1 {
+            Landscape::Classic
+        } else {
+            Landscape::Watershed
+        };
+        let mut world = World::new(landscape, save.seed, save.edits);
+        world.load_neighbours(world.start_column() / CHUNK);
+        if let Some(pose) = save.pose {
+            let pos = Vec3::from_array(pose.feet).xz();
+            if pos.is_finite()
+                && pos.min_element() >= 0.0
+                && pos.max_element() < landscape.size() as f32
+            {
+                world.load_neighbours(pos.as_ivec2() / CHUNK);
+            }
+        }
+        let terrain = Terrain::new(&world);
         let player = Player::spawn(&world, save.pose);
         Self {
             world,
@@ -60,7 +75,10 @@ impl Session {
         store.save(
             &self.id,
             &Save {
-                version: 1,
+                version: match self.world.landscape {
+                    Landscape::Classic => 1,
+                    Landscape::Watershed => 2,
+                },
                 name: self.name.clone(),
                 seed: self.seed,
                 edits: self.world.edits.clone(),
@@ -79,6 +97,12 @@ impl Session {
     }
 
     pub fn update(&mut self, s: &Settings, sounds: &Sounds, atlas: &Texture2D) {
+        self.terrain.stream(
+            &mut self.world,
+            self.player.feet,
+            DISTANCES[s.distance],
+            atlas,
+        );
         let delta = -mouse_delta_position() * vec2(screen_width(), screen_height()) * 0.5;
         if !self.ignore_delta {
             let sensitivity = 0.00045 + s.sensitivity as f32 * 0.000035;
@@ -111,6 +135,8 @@ impl Session {
             KeyCode::Key5,
             KeyCode::Key6,
             KeyCode::Key7,
+            KeyCode::Key8,
+            KeyCode::Key9,
         ]
         .iter()
         .enumerate()

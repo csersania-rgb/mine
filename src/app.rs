@@ -6,7 +6,7 @@ use crate::{
     storage::{timestamp, Entry, Save, Store},
     textures,
     ui::{self, Action, Menu, Page, Ui},
-    world::{hash, World},
+    world::{hash, Landscape, World},
 };
 use macroquad::prelude::*;
 use std::io;
@@ -17,6 +17,7 @@ pub struct App {
     sounds: Sounds,
     renderer: Renderer,
     panorama: Terrain,
+    panorama_world: World,
     store: Store,
     settings: Settings,
     session: Option<Session>,
@@ -45,8 +46,10 @@ impl App {
         if settings.fullscreen {
             set_fullscreen(true);
         }
+        let panorama_world = World::new(Landscape::Watershed, 41729, Default::default());
         Self {
-            panorama: Terrain::new(&World::generate(41729, Default::default()), &atlas),
+            panorama: Terrain::new(&panorama_world),
+            panorama_world,
             renderer: Renderer::new(),
             sounds: Sounds::load().await,
             atlas,
@@ -109,7 +112,7 @@ impl App {
                     });
                 let name = self.menu.name.trim();
                 let save = Save {
-                    version: 1,
+                    version: 2,
                     name: if name.is_empty() {
                         "Новый мир"
                     } else {
@@ -121,7 +124,7 @@ impl App {
                     pose: None,
                     slot: 0,
                 };
-                let session = Session::open(now.to_string(), save, &self.atlas);
+                let session = Session::open(now.to_string(), save);
                 session.save(&self.store)?;
                 self.session = Some(session);
                 self.last_save = get_time();
@@ -129,7 +132,7 @@ impl App {
             }
             Action::Load(id) => {
                 let save = self.store.load(&id)?;
-                self.session = Some(Session::open(id, save, &self.atlas));
+                self.session = Some(Session::open(id, save));
                 self.last_save = get_time();
                 self.enter(Page::Play)?;
             }
@@ -216,10 +219,13 @@ impl App {
             );
         } else {
             let t = (get_time() as f32 * 0.032).sin();
-            let eye = vec3(115. + t * 3.6, 39., 139. - t * 1.6);
-            let forward = (vec3(56., 23., 59.) - eye).normalize();
+            let start = self.panorama_world.start_column().as_vec2();
+            let eye = vec3(start.x - 22.0 + t * 3.6, 39.0, start.y + 49.0 - t * 1.6);
+            let forward = (vec3(start.x + 18.0, 18.0, start.y - 24.0) - eye).normalize();
+            self.panorama
+                .stream(&mut self.panorama_world, eye, 128, &self.atlas);
             self.renderer
-                .scene(&self.panorama, eye, forward, 47., 192., None);
+                .scene(&self.panorama, eye, forward, 47., 128., None);
         }
         let ui = Ui::new(&self.font);
         let action = match self.page {

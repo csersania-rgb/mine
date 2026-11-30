@@ -44,7 +44,7 @@ pub fn home(ui: &Ui, atlas: &Texture2D) -> Action {
     let x = 58.;
     ui.cube(x + 11., 35., 11., Block::Grass, atlas);
     ui.text("Главное меню", x + 36., 52., 17., CREAM);
-    ui.right("v0.1.0", ui.w - 42., 52., 15., INK);
+    ui.right("v0.11", ui.w - 42., 52., 15., INK);
     let y = (ui.h - 336.) * 0.48;
     ui.wordmark(x, y, 10.);
     ui.text("Воксельная песочница", x + 2., y + 113., 22., CREAM);
@@ -342,7 +342,7 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
                 s.swap_mouse = !s.swap_mouse;
             }
             ui.text(
-                "Выбор блока — клавиши 1–7 или колесо мыши.",
+                "Выбор блока — клавиши 1–9 или колесо мыши.",
                 x,
                 y + 401.,
                 15.,
@@ -387,12 +387,12 @@ pub fn hud(
     ui.rect(cx - 5., cy - 0.65, 10., 1.3, CREAM);
     ui.rect(cx - 0.65, cy - 5., 1.3, 10., CREAM);
     let cell = 49.;
-    let x = cx - cell * 3.5;
+    let x = cx - cell * PALETTE.len() as f32 / 2.0;
     let y = ui.h - 65.;
     ui.rect(
         x - 4.,
         y - 4.,
-        cell * 7. + 8.,
+        cell * PALETTE.len() as f32 + 8.,
         56.,
         color_u8!(22, 32, 29, 209),
     );
