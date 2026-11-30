@@ -1,0 +1,333 @@
+use super::{
+    geology::{Geology, Province},
+    noise::{hash, noise},
+    CHUNK, SEA,
+};
+use crate::blocks::Block;
+use macroquad::prelude::*;
+use std::collections::HashMap;
+
+const BASIN: i32 = 2048;
+const START_REGION: IVec2 = IVec2::new(31, 31);
+
+const BASIN_CENTER: Vec2 = Vec2::splat((BASIN - 1) as f32 * 0.5);
+
+// Orthogonal basis shared by the drainage channels, spawn and initial camera.
+fn basin_basis(region: u32) -> Mat2 {
+    let (x, z) = if region & 1 != 0 {
+        (Vec2::Y, Vec2::X)
+    } else {
+        (Vec2::X, Vec2::Y)
+    };
+    Mat2::from_cols(
+        if region & 2 != 0 { -x } else { x },
+        if region & 4 != 0 { -z } else { z },
+    )
+}
+pub fn start_basis(seed: u32) -> Mat2 {
+    basin_basis(hash(seed, START_REGION.x, START_REGION.y))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Biome {
+    Coast,
+    Floodplain,
+    Meadow,
+    Woodland,
+    Taiga,
+    Steppe,
+    Highland,
+    Lava,
+}
+impl Biome {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Coast => "Побережье",
+            Self::Floodplain => "Пойма",
+            Self::Meadow => "Луг",
+            Self::Woodland => "Смешанный лес",
+            Self::Taiga => "Тайга",
+            Self::Steppe => "Сухая степь",
+            Self::Highland => "Нагорье",
+            Self::Lava => "Вулканическое плато",
+        }
+    }
+}
+fn course(seed: u32, z: f32) -> f32 {
+    1024.0
+        + 174.0 * (noise(seed ^ 53, z / 205.0, 1.0) - 0.5)
+        + 31.0 * (noise(seed ^ 917, z / 54.0, 1.0) - 0.5)
+}
+pub fn start(seed: u32) -> IVec2 {
+    let river = hash(seed, START_REGION.x, START_REGION.y);
+    let bank = ivec2(course(river, 1770.).round() as i32 - 13, 1770);
+    START_REGION * BASIN
+        + (basin_basis(river) * (bank.as_vec2() - BASIN_CENTER) + BASIN_CENTER).as_ivec2()
+}
+
+#[derive(Clone, Copy)]
+pub struct Column {
+    pub bed: i32,
+    pub level: i32,
+    pub biome: Biome,
+    pub surface: Block,
+    water: Block,
+    geo: Geology,
+}
+impl Column {
+    pub fn at(seed: u32, x: i32, z: i32) -> Self {
+        let region = hash(seed, x.div_euclid(BASIN), z.div_euclid(BASIN));
+        let within = ivec2(x.rem_euclid(BASIN), z.rem_euclid(BASIN)).as_vec2();
+        let local = basin_basis(region).transpose() * (within - BASIN_CENTER) + BASIN_CENTER;
+        let (fx, fz) = (x as f32, z as f32);
+        let n = |salt, scale| noise(seed ^ salt, fx / scale, fz / scale);
+        let geo = Geology::at(seed, x, z);
+        let radius = ((local - vec2(1015.0, 1020.0)) / vec2(931., 913.)).length();
+        let coast =
+            (1.0 - radius) * 885.0 + 94.0 * (n(48, 154.0) - 0.5) + 106.0 * (n(280, 443.0) - 0.5);
+        let ridge = (1.0 - ((local.x - 740.0 - (n(51, 380.0) - 0.5) * 374.0) / 560.0).abs())
+            .clamp(0.0, 1.0);
+        let inland = (coast / 470.0).clamp(0.0, 1.0);
+        let mountain = (90.0 + (region % 1030) as f32)
+            * ridge.powf(2.5)
+            * inland.powi(2)
+            * (0.47 + n(2, 206.0) * 0.68);
+        let ground =
+            SEA as f32 + coast.clamp(-220.0, 540.0) * (0.13 + n(73, 127.0) * 0.18) + mountain;
+        let head = 460.0;
+        let main = vec2(
+            local.x - course(region, local.y.max(head)),
+            (head - local.y).max(0.0),
+        )
+        .length();
+        let branch_z = local.y.clamp(670.0, 1340.0);
+        let branch = vec2(
+            local.x - course(region, branch_z) - (1340.0 - branch_z) * 0.47,
+            local.y - branch_z,
+        )
+        .length();
+        let bank = (main - 4.6).min(branch - 2.4);
+        let stage = SEA + ((1910.0 - local.y.clamp(head, 1910.0)) / 32.0).floor() as i32;
+        let valley = stage as f32
+            + (bank * 0.48).clamp(-3.5, 1.4)
+            + (bank - 4.).max(0.) * (0.14 + n(805, 95.0) * 0.28)
+            + (bank - 55.).max(0.) * 0.65;
+        let bed = ground.min(valley).floor().clamp(-130., 1435.) as i32;
+        let wet = n(398, 380.0) * 0.68 + n(56, 94.0) * 0.32;
+        let water = if bed < SEA {
+            Block::Water
+        } else if bed < stage && bank < 0. {
+            Block::FreshWater
+        } else {
+            Block::Air
+        };
+        let level = match water {
+            Block::Water => SEA,
+            Block::FreshWater => stage,
+            _ => bed,
+        };
+        let biome = if coast < 15. && bed <= SEA + 4 {
+            Biome::Coast
+        } else if bank < 9. && coast > 0. {
+            Biome::Floodplain
+        } else if bed > 220 {
+            Biome::Highland
+        } else if geo.province == Province::Volcanic && bed > 72 {
+            Biome::Lava
+        } else if wet < 0.31 {
+            Biome::Steppe
+        } else if wet > 0.57 && (bed > 85 || n(19, 900.) < 0.40) {
+            Biome::Taiga
+        } else if wet > 0.48 {
+            Biome::Woodland
+        } else {
+            Biome::Meadow
+        };
+        let surface = match biome {
+            Biome::Coast => Block::Sand,
+            Biome::Floodplain if water.liquid() && wet > 0.38 => Block::Silt,
+            Biome::Floodplain if bank.abs() < 4. && wet > 0.31 => Block::Clay,
+            Biome::Steppe if n(83, 24.) > 0.54 => Block::RedClay,
+            Biome::Taiga | Biome::Woodland if n(79, 14.) > 0.57 => Block::Moss,
+            Biome::Highland | Biome::Lava => geo.rock(seed, ivec3(x, bed, z), bed),
+            _ => Block::Grass,
+        };
+        Self {
+            bed,
+            level,
+            biome,
+            surface,
+            water,
+            geo,
+        }
+    }
+    fn block(self, seed: u32, p: IVec3) -> Block {
+        if p.y > self.level {
+            return Block::Air;
+        }
+        if p.y > self.bed {
+            return self.water;
+        }
+        if p.y == self.bed {
+            return self.surface;
+        }
+        if p.y >= self.bed - 2 {
+            match self.surface {
+                Block::Grass | Block::Moss => return Block::Dirt,
+                Block::RedClay | Block::Sand | Block::Clay | Block::Silt => return self.surface,
+                _ => {}
+            }
+        }
+        self.geo.rock(seed, p, self.bed)
+    }
+}
+
+pub struct Region {
+    columns: Vec<Column>,
+    pub objects: HashMap<IVec3, Block>,
+    pub edits: HashMap<IVec3, Block>,
+    pub highest: i32,
+}
+impl Region {
+    pub fn new(seed: u32, key: IVec2) -> Self {
+        let origin = key * CHUNK;
+        let columns: Vec<_> = (0..CHUNK * CHUNK)
+            .map(|i| Column::at(seed, origin.x + i % CHUNK, origin.y + i / CHUNK))
+            .collect();
+        let highest = columns.iter().map(|c| c.level).max().unwrap();
+        let mut r = Self {
+            columns,
+            objects: HashMap::new(),
+            edits: HashMap::new(),
+            highest,
+        };
+        super::vegetation::populate(&mut r, origin, seed);
+        r
+    }
+    pub fn column(&self, p: IVec2) -> Column {
+        self.columns[(p.y % CHUNK * CHUNK + p.x % CHUNK) as usize]
+    }
+    pub fn get(&self, seed: u32, p: IVec3) -> Block {
+        if let Some(&b) = self.edits.get(&p) {
+            return b;
+        }
+        let c = self.column(p.xz());
+        if p.y > c.level {
+            if p.y > self.highest {
+                return Block::Air;
+            }
+            return self.objects.get(&p).copied().unwrap_or(Block::Air);
+        }
+        c.block(seed, p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn sampled_continent_contains_every_biome_surface_and_geological_material() {
+        use Block::*;
+        let seed = 730;
+        let mut rock = HashSet::new();
+        let mut surfaces = HashSet::new();
+        let mut biomes = HashSet::new();
+        for i in 0..48_000 {
+            let x = (hash(seed, i, 78) % 128_000) as i32;
+            let z = (hash(seed, 26, i) % 128_000) as i32;
+            let c = Column::at(seed, x, z);
+            biomes.insert(c.biome);
+            surfaces.insert(c.surface);
+            for depth in [4, 9, 16, 32, 48, 65, 103, 137, 246, 378, 451] {
+                let b = c.block(seed, ivec3(x, c.bed - depth, z));
+                rock.insert(b);
+                match b {
+                    Diamond | Kimberlite => assert_eq!(c.geo.province, Province::Craton),
+                    Nickel | Cobalt | Platinum | Titanium => {
+                        assert_eq!(c.geo.province, Province::Mafic)
+                    }
+                    Oil => assert!(c.geo.province == Province::Basin && depth > 25),
+                    Sulfur | Malachite => {
+                        assert!(c.geo.province == Province::Volcanic && depth < 25)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(biomes.len(), 8);
+        for b in [Sand, RedClay, Moss, Clay, Silt, Grass] {
+            assert!(surfaces.contains(&b), "{b:?}");
+        }
+        for b in [
+            Limestone,
+            Chalk,
+            YellowSandstone,
+            OchreSandstone,
+            RedSandstone,
+            Shale,
+            Conglomerate,
+            Lignite,
+            Coal,
+            Halite,
+            Gypsum,
+            Sulfur,
+            Oil,
+            Granite,
+            Diorite,
+            Andesite,
+            Gneiss,
+            Quartzite,
+            Marble,
+            Magnetite,
+            Hematite,
+            Malachite,
+            Chalcopyrite,
+            Cassiterite,
+            Galena,
+            Sphalerite,
+            Gold,
+            Silver,
+            Basalt,
+            Gabbro,
+            Obsidian,
+            Nickel,
+            Cobalt,
+            Platinum,
+            Titanium,
+            Uranium,
+            Diamond,
+            Kimberlite,
+        ] {
+            assert!(rock.contains(&b), "absent from generated strata: {b:?}");
+        }
+    }
+
+    #[test]
+    fn player_starts_on_dry_land_beside_a_downhill_freshwater_channel() {
+        for seed in 0..64 {
+            let spawn = start(seed);
+            let c = Column::at(seed, spawn.x, spawn.y);
+            assert_eq!(c.level, c.bed, "seed {seed}");
+            let region = hash(seed, 31, 31);
+            let mut last = i32::MAX;
+            let mut reached_sea = false;
+            for z in 1200..2048 {
+                let x = course(region, z as f32).round() as i32;
+                let point = START_REGION * BASIN
+                    + (basin_basis(region) * (ivec2(x, z).as_vec2() - BASIN_CENTER) + BASIN_CENTER)
+                        .as_ivec2();
+                let col = Column::at(seed, point.x, point.y);
+                assert!(col.level <= last);
+                last = col.level;
+                if col.water == Block::Water {
+                    reached_sea = true;
+                    break;
+                }
+                assert_eq!(col.water, Block::FreshWater);
+            }
+            assert!(reached_sea);
+        }
+    }
+}

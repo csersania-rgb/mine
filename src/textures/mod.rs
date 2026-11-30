@@ -11,10 +11,10 @@ pub fn terrain() -> Texture2D {
     tex
 }
 
+pub const GRASS_BLADES: usize = 56;
 pub fn uv(tile: usize) -> [Vec2; 4] {
-    let l = (tile as f32 * 16.0 + 0.15) / (13.0 * 16.0);
-    let r = (tile as f32 * 16.0 + 15.85) / (13.0 * 16.0);
-    let top = 0.15 / 17.0;
-    let bottom = 15.85 / 17.0;
-    [vec2(l, top), vec2(r, top), vec2(r, bottom), vec2(l, bottom)]
+    let cell = vec2((tile % 8) as f32, (tile / 8) as f32) * 128.0;
+    let lo = (cell + Vec2::splat(0.5)) / 1024.0;
+    let hi = (cell + Vec2::splat(127.5)) / 1024.0;
+    [lo, vec2(hi.x, lo.y), hi, vec2(lo.x, hi.y)]
 }

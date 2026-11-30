@@ -295,3 +295,104 @@ fn distant_chunks_unload_and_restore_edits_in_either_visit_order() {
     session.save(&store).unwrap();
     assert_eq!(store.load("stream").unwrap().version, 2);
 }
+
+#[test]
+fn continent_restores_edits_at_the_floor_ceiling_and_outer_edge() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store(dir.path().into());
+    let mut world = World::new(Landscape::Continent, 317, Edits::new());
+    assert_eq!(
+        (
+            world.landscape.size(),
+            world.landscape.bottom(),
+            world.landscape.top()
+        ),
+        (128_000, -512, 1536)
+    );
+    let floor = ivec3(127_984, -512, 127_999);
+    let ceiling = ivec3(127_999, 1536, 127_999);
+    let key = floor.xz() / CHUNK;
+    world.load_neighbours(key);
+    assert!(world.get(floor).solid());
+    assert_eq!(world.get(ceiling), Block::Air);
+    assert!(world.edit(floor, Block::Air));
+    assert!(world.edit(ceiling, Block::Marble));
+    assert!(!world.edit(floor - IVec3::Y, Block::Air));
+    assert!(!world.edit(ceiling + IVec3::Y, Block::Marble));
+    assert!(!world.edit(ceiling + IVec3::X, Block::Marble));
+    assert!(world
+        .mesh_cells(key - IVec2::X)
+        .contains(&(floor - IVec3::X)));
+    assert!(world.edits.keys().all(|k| *k > u32::MAX as u64));
+    store
+        .save(
+            "edge",
+            &Save {
+                version: 3,
+                name: "Граница".into(),
+                seed: 317,
+                edits: world.edits,
+                pose: None,
+                slot: blocks::PALETTE.len() - 1,
+            },
+        )
+        .unwrap();
+    let save = store.load("edge").unwrap();
+    let mut restored = World::new(Landscape::Continent, save.seed, save.edits);
+    restored.load_neighbours(key);
+    assert_eq!(restored.get(ceiling), Block::Marble);
+    assert_eq!(restored.get(floor), Block::Air);
+    assert!(restored.mesh_cells(key).contains(&ceiling));
+}
+
+#[test]
+fn character_stops_at_the_far_map_boundary() {
+    let mut world = World::new(Landscape::Continent, 1, Edits::new());
+    let cell = ivec3(127_999, 1500, 127_990);
+    world.load_neighbours(cell.xz() / CHUNK);
+    world.edit(cell, Block::Granite);
+    let mut player = Player::spawn(
+        &world,
+        Some(Pose {
+            feet: (cell.as_vec3() + vec3(0.5, 1.001, 0.5)).into(),
+            yaw: std::f32::consts::FRAC_PI_2,
+            pitch: 0.,
+        }),
+    );
+    for _ in 0..40 {
+        player.update(
+            &world,
+            &Motion {
+                forward: 1.,
+                ..still()
+            },
+            0.04,
+        );
+    }
+    assert!(player.grounded && player.feet.x > 127_999.5);
+    assert!(!player.occupies(cell + ivec3(1, 1, 0)));
+}
+
+#[cfg(windows)]
+#[test]
+fn save_survives_a_brief_windows_reader_lock() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store(dir.path().into());
+    let mut settings = Settings::default();
+    store.save_settings(&settings).unwrap();
+    let reader = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(dir.path().join("settings.json"))
+        .unwrap();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            drop(reader);
+        });
+        settings.volume = 23;
+        store.save_settings(&settings).unwrap();
+    });
+    assert_eq!(store.settings().unwrap().volume, 23);
+}

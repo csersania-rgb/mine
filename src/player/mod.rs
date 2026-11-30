@@ -1,3 +1,4 @@
+pub mod avatar;
 use crate::world::World;
 use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -31,12 +32,13 @@ pub struct Player {
 
 impl Player {
     pub fn spawn(world: &World, pose: Option<Pose>) -> Self {
+        let direction = world.start_basis() * vec2(0.60_f32.sin(), -0.60_f32.cos());
         let mut player = Self {
             feet: world.spawn(),
             yaw: if world.landscape == crate::world::Landscape::Classic {
                 2.4
             } else {
-                0.60
+                direction.x.atan2(-direction.y)
             },
             pitch: -0.14,
             grounded: false,
@@ -46,7 +48,8 @@ impl Player {
         if let Some(p) = pose {
             let feet = Vec3::from_array(p.feet);
             if feet.is_finite()
-                && (0.0..100.0).contains(&feet.y)
+                && feet.y >= world.landscape.bottom() as f32
+                && feet.y <= world.landscape.top() as f32 + 8.0
                 && p.yaw.is_finite()
                 && p.pitch.is_finite()
                 && !Self::collides(world, feet)
@@ -80,10 +83,8 @@ impl Player {
     fn bounds(feet: Vec3) -> (IVec3, IVec3) {
         let min = feet + vec3(-RADIUS, 0.0, -RADIUS);
         let max = feet + vec3(RADIUS, HEIGHT, RADIUS);
-        (
-            min.floor().as_ivec3(),
-            (max - Vec3::splat(0.0001)).floor().as_ivec3(),
-        )
+        // The upper face is exclusive, including at large map coordinates.
+        (min.floor().as_ivec3(), max.ceil().as_ivec3() - IVec3::ONE)
     }
 
     fn collides(world: &World, feet: Vec3) -> bool {

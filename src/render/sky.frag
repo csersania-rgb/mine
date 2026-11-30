@@ -19,7 +19,7 @@ void main() {
     vec3 d=normalize(Forward + Lens*(r*uv.x+cross(r,Forward)*uv.y));
     vec3 mist=vec3(0.75,0.80,0.73);
     vec3 col=mix(mist,vec3(0.42,0.68,0.72),smoothstep(0.0,0.55,d.y));
-    vec3 sun=normalize(vec3(-0.24,0.15,-1.0));
+    vec3 sun=normalize(vec3(-0.48,0.82,-0.56));
     float glow=max(0.0, dot(d,sun));
     col=mix(col,vec3(1.0,0.85,0.58),pow(glow,27.0)*0.73);
     float disc=max(abs(d.x/d.z-sun.x/sun.z),abs(d.y/d.z-sun.y/sun.z));

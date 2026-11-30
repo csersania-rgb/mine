@@ -36,15 +36,19 @@ pub struct Session {
     pub seed: u32,
     pub slot: usize,
     pub help: bool,
+    pub third_person: bool,
+    pub stride: f32,
+    pub pace: f32,
     ignore_delta: bool,
 }
 
 impl Session {
     pub fn open(id: String, save: Save) -> Self {
-        let landscape = if save.version == 1 {
-            Landscape::Classic
-        } else {
-            Landscape::Watershed
+        let landscape = match save.version {
+            1 => Landscape::Classic,
+            2 => Landscape::Watershed,
+            3 => Landscape::Continent,
+            _ => unreachable!("validated save version"),
         };
         let mut world = World::new(landscape, save.seed, save.edits);
         world.load_neighbours(world.start_column() / CHUNK);
@@ -68,6 +72,9 @@ impl Session {
             seed: save.seed,
             slot: save.slot.min(PALETTE.len() - 1),
             help: true,
+            third_person: false,
+            stride: 0.,
+            pace: 0.,
             ignore_delta: true,
         }
     }
@@ -78,6 +85,7 @@ impl Session {
                 version: match self.world.landscape {
                     Landscape::Classic => 1,
                     Landscape::Watershed => 2,
+                    Landscape::Continent => 3,
                 },
                 name: self.name.clone(),
                 seed: self.seed,
@@ -91,6 +99,37 @@ impl Session {
         self.ignore_delta = true;
         set_cursor_grab(true);
         show_mouse(false);
+    }
+    pub fn camera(&self) -> (Vec3, Vec3) {
+        let eye = self.player.eye();
+        let dir = self.player.direction();
+        if !self.third_person {
+            return (eye, dir);
+        }
+        let offset = -dir * 4.1 + Vec3::Y * 0.55 + dir.cross(Vec3::Y).normalize_or_zero() * 0.65;
+        let mut from = eye;
+        for i in 1..=32 {
+            let p = eye + offset * (i as f32 / 32.);
+            if [
+                Vec3::ZERO,
+                Vec3::X * 0.15,
+                -Vec3::X * 0.15,
+                Vec3::Z * 0.15,
+                -Vec3::Z * 0.15,
+                Vec3::Y * 0.15,
+            ]
+            .iter()
+            .any(|v| self.world.obstructs((p + *v).floor().as_ivec3()))
+            {
+                break;
+            }
+            from = p;
+        }
+        let reach = self.target().map_or(6., |h| {
+            let face = h.cell.as_vec3() + Vec3::splat(0.5) + h.normal.as_vec3() * 0.5;
+            (face - eye).dot(h.normal.as_vec3()) / dir.dot(h.normal.as_vec3())
+        });
+        (from, (eye + dir * reach - from).normalize_or_zero())
     }
     pub fn target(&self) -> Option<Hit> {
         ray::cast(&self.world, self.player.eye(), self.player.direction(), 6.0)
@@ -121,8 +160,24 @@ impl Session {
             sprint: active(sprint),
             jump: active(jump),
         };
+        let previous = self.player.feet;
         if self.player.update(&self.world, &motion, get_frame_time()) {
             sounds.play(&sounds.step, s.volume, 0.42);
+        }
+        let traveled = (self.player.feet - previous).xz().length();
+        self.stride += traveled * 3.4;
+        self.pace += ((traveled / get_frame_time().max(0.001) / 4.25).min(1.) - self.pace)
+            * (get_frame_time() * 13.).min(1.);
+        if is_key_pressed(KeyCode::F5) {
+            self.third_person = !self.third_person;
+        }
+        let pages = PALETTE.len().div_ceil(9);
+        let page = self.slot / 9;
+        if is_key_pressed(KeyCode::PageDown) {
+            self.slot = (page + 1) % pages * 9;
+        }
+        if is_key_pressed(KeyCode::PageUp) {
+            self.slot = (page + pages - 1) % pages * 9;
         }
         if is_key_pressed(KeyCode::F1) {
             self.help = !self.help;
@@ -142,7 +197,7 @@ impl Session {
         .enumerate()
         {
             if is_key_pressed(*key) {
-                self.slot = i;
+                self.slot = (self.slot / 9 * 9 + i).min(PALETTE.len() - 1);
             }
         }
         let wheel = mouse_wheel().1;

@@ -44,7 +44,7 @@ pub fn home(ui: &Ui, atlas: &Texture2D) -> Action {
     let x = 58.;
     ui.cube(x + 11., 35., 11., Block::Grass, atlas);
     ui.text("Главное меню", x + 36., 52., 17., CREAM);
-    ui.right("v0.11", ui.w - 42., 52., 15., INK);
+    ui.right("v0.12", ui.w - 42., 52., 15., INK);
     let y = (ui.h - 336.) * 0.48;
     ui.wordmark(x, y, 10.);
     ui.text("Воксельная песочница", x + 2., y + 113., 22., CREAM);
@@ -152,7 +152,7 @@ pub fn create(ui: &Ui, menu: &mut Menu) -> Action {
         menu.seed_focus,
     );
     ui.text(
-        "Одинаковое зерно создаёт одинаковый остров.",
+        "Одинаковое зерно создаёт одинаковый мир.",
         x,
         y + 263.,
         15.,
@@ -342,7 +342,7 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
                 s.swap_mouse = !s.swap_mouse;
             }
             ui.text(
-                "Выбор блока — клавиши 1–9 или колесо мыши.",
+                "1–9 — блок, PgUp / PgDn — набор, F5 — камера.",
                 x,
                 y + 401.,
                 15.,
@@ -387,34 +387,46 @@ pub fn hud(
     ui.rect(cx - 5., cy - 0.65, 10., 1.3, CREAM);
     ui.rect(cx - 0.65, cy - 5., 1.3, 10., CREAM);
     let cell = 49.;
-    let x = cx - cell * PALETTE.len() as f32 / 2.0;
+    let x = cx - cell * 4.5;
+    let page = slot / 9;
     let y = ui.h - 65.;
     ui.rect(
         x - 4.,
         y - 4.,
-        cell * PALETTE.len() as f32 + 8.,
+        cell * 9. + 8.,
         56.,
         color_u8!(22, 32, 29, 209),
     );
-    for (i, b) in PALETTE.iter().enumerate() {
+    for (i, b) in PALETTE.iter().skip(page * 9).take(9).enumerate() {
         let left = x + i as f32 * cell;
         ui.rect(
             left,
             y,
             cell - 1.,
             48.,
-            if slot == i {
+            if slot % 9 == i {
                 color_u8!(106, 111, 78, 255)
             } else {
                 TILE
             },
         );
-        if slot == i {
+        if slot % 9 == i {
             ui.rect(left, y + 45., cell - 1., 3., GOLD);
         }
         ui.text(&(i + 1).to_string(), left + 4., y + 13., 11., MUTED);
         ui.cube(left + cell / 2., y + 9., 14., *b, atlas);
     }
+    ui.right(
+        &format!(
+            "PgUp / PgDn    {} / {}",
+            page + 1,
+            PALETTE.len().div_ceil(9)
+        ),
+        x + cell * 9.,
+        y - 8.,
+        12.,
+        CREAM,
+    );
     let label = PALETTE[slot].name();
     let tw = ui.width(label, 17.);
     ui.rect(
@@ -440,7 +452,7 @@ pub fn hud(
             format!("{f} {l} {b} {r}   Ходьба"),
             format!("{j}   Прыжок     {s}   Бег"),
             format!("{buttons}   Ломать / ставить"),
-            "Esc   Пауза     F1   Скрыть подсказки".into(),
+            "F5   Камера     Esc   Пауза     F1   Подсказки".into(),
         ];
         let w = rows.iter().map(|t| ui.width(t, 14.)).fold(0.0, f32::max) + 28.;
         ui.rect(ui.w - w - 18., 18., w, 99., color_u8!(23, 32, 30, 194));

@@ -1,0 +1,127 @@
+use super::{
+    noise::hash,
+    regions::{self, Biome, Column, Region},
+    CHUNK, SEA,
+};
+use crate::blocks::Block;
+use macroquad::prelude::*;
+
+// Tree anchors are replayed in neighbours so entire branches survive streaming.
+pub(super) fn populate(region: &mut Region, origin: IVec2, seed: u32) {
+    let start = regions::start(seed);
+    for gz in (origin.y - 13).div_euclid(8)..=(origin.y + CHUNK + 6) / 8 {
+        for gx in (origin.x - 13).div_euclid(8)..=(origin.x + CHUNK + 6) / 8 {
+            let r = hash(seed ^ 123, gx, gz);
+            let x = gx * 8 + (r % 7) as i32;
+            let z = gz * 8 + ((r >> 4) % 7) as i32;
+            let c = Column::at(seed, x, z);
+            let density = match c.biome {
+                Biome::Woodland => 85,
+                Biome::Taiga => 70,
+                Biome::Floodplain => 18,
+                Biome::Meadow => 9,
+                _ => 0,
+            };
+            let mut place = |p: IVec3, b: Block| {
+                let local = p.xz() - origin;
+                if local.min_element() < 0
+                    || local.max_element() >= CHUNK
+                    || p.y <= region.column(p.xz()).level
+                {
+                    return;
+                }
+                region.highest = region.highest.max(p.y);
+                if matches!(b, Block::OakLeaves | Block::Leaves) {
+                    region.objects.entry(p).or_insert(b);
+                } else {
+                    region.objects.insert(p, b);
+                }
+            };
+            if c.surface == Block::Sand && c.bed >= SEA && c.bed < SEA + 3 && r % 100 < 17 {
+                for i in 0..3 {
+                    let pos = ivec3(x + i, c.bed + 1, z);
+                    let next = Column::at(seed, pos.x, pos.z);
+                    if next.surface != Block::Sand || next.bed != c.bed || next.level != c.bed {
+                        break;
+                    }
+                    place(pos, Block::Driftwood);
+                }
+            }
+            if r % 100 >= density
+                || !matches!(c.surface, Block::Moss | Block::Grass)
+                || (ivec2(x, z) - start).abs().max_element() < 6
+            {
+                continue;
+            }
+            let pine =
+                c.biome == Biome::Taiga || (c.biome == Biome::Woodland && r.is_multiple_of(4));
+            let birch = !pine && !r.is_multiple_of(3);
+            let bark = if birch { Block::BirchLog } else { Block::Log };
+            let feet = ivec3(x, c.bed + 1, z);
+            let h = if pine {
+                12 + (r % 7) as i32
+            } else {
+                8 + (r % 5) as i32
+            };
+            for y in 0..h {
+                place(feet + IVec3::Y * y, bark);
+            }
+            if pine {
+                // Successive whorls shorten towards the leader. A bare lower trunk lets light through.
+                for y in 3..=h {
+                    let scale = (h - y) as f32 / (h - 3) as f32;
+                    let radius = 0.65 + scale * if (y - 3) % 3 == 0 { 3.45 } else { 2.35 };
+                    for dz in -4..=4 {
+                        for dx in -4..=4 {
+                            let irregular = (hash(r ^ y as u32, dx, dz) % 24) as f32 * 0.025;
+                            if vec2(dx as f32, dz as f32).length() + irregular <= radius {
+                                place(feet + ivec3(dx, y, dz), Block::Leaves);
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Grow oblique limbs from staggered forks with an individual crown at each tip.
+                for branch in 0..6 {
+                    let angle = branch as f32 * 2.4 + (r % 628) as f32 * 0.01;
+                    let reach = if branch == 5 {
+                        0.0
+                    } else {
+                        2.0 + (hash(r, branch, 7) % 16) as f32 * 0.1
+                    };
+                    let base = h - 6 + branch / 2;
+                    let tip = ivec3(
+                        (angle.cos() * reach).round() as i32,
+                        base + 3,
+                        (angle.sin() * reach).round() as i32,
+                    );
+                    for j in 0..=4 {
+                        let t = j as f32 / 4.0;
+                        place(
+                            feet + vec3(tip.x as f32 * t, base as f32 + 3. * t, tip.z as f32 * t)
+                                .round()
+                                .as_ivec3(),
+                            bark,
+                        );
+                    }
+                    for dy in -2..=3 {
+                        for dz in -3..=3 {
+                            for dx in -3..=3 {
+                                let lens =
+                                    vec3(dx as f32 / 2.65, dy as f32 / 2.3, dz as f32 / 2.65)
+                                        .length_squared();
+                                if lens
+                                    < 0.83
+                                        + (hash(r ^ branch as u32, dx + dy * 9, dz) % 37) as f32
+                                            * 0.01
+                                {
+                                    place(feet + tip + ivec3(dx, dy, dz), Block::OakLeaves);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

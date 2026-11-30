@@ -1,25 +1,38 @@
 #version 100
-precision mediump float;
+precision highp float;
 uniform sampler2D Texture;
+uniform sampler2D ShadowMap;
+varying highp vec3 shadowCoord;
+float lit(vec2 offset) {
+    vec2 depth=texture2D(ShadowMap,shadowCoord.xy+offset/1024.0).rg;
+    return step(shadowCoord.z-0.0011,depth.x+depth.y/255.0);
+}
 uniform vec3 Eye;
 uniform float RiverTime;
 uniform float Distance;
 uniform vec3 Mist;
-varying mediump vec2 uv;
+varying highp vec2 uv;
 varying lowp vec4 tint;
-varying mediump vec3 pos;
+varying highp vec3 pos;
 varying lowp float stream;
 void main() {
     float dist = length(pos - Eye);
-    vec3 texel = texture2D(Texture, uv).rgb;
-    // The last atlas row contains each material's average for distant subpixel details.
-    vec3 average = texture2D(Texture, vec2(uv.x, 0.99)).rgb;
-    vec3 col = mix(texel, average, smoothstep(16.0, 70.0, dist)*0.90) * tint.rgb;
+    vec4 sampleColor=texture2D(Texture,uv);
+    // Filter distant surfaces with the prefiltered miniatures in the last atlas cell.
+    vec4 filtered = texture2D(Texture, (vec2(896.5)+floor(uv*8.0)*16.0+fract(uv*8.0)*15.0)/1024.0);
+    if(mix(sampleColor.a,filtered.a,smoothstep(6.0,32.0,dist))<0.45)discard;
+    vec3 texel=mix(filtered.rgb,sampleColor.rgb,sampleColor.a);
+    vec3 col = mix(texel, filtered.rgb, smoothstep(16.0, 70.0, dist)*0.90) * tint.rgb;
     if (stream > 0.0) {
         float riffle = sin(pos.z*4.7 + sin(pos.x*2.4) - RiverTime*2.6);
         float broken = sin(pos.x*2.9 - pos.z*1.3 + RiverTime*0.6);
         float reflection = smoothstep(0.60, 0.96, riffle)*smoothstep(-0.1, 0.8, broken);
         col += vec3(0.07,0.1,0.09) * reflection * (1.0-smoothstep(12.0,58.0,dist));
+    }
+    if(all(greaterThan(shadowCoord,vec3(0.002))) && all(lessThan(shadowCoord,vec3(0.998)))) {
+        float sun=(lit(vec2(-0.65,-0.65))+lit(vec2(0.65,-0.65))+lit(vec2(-0.65,0.65))+lit(vec2(0.65,0.65)))*0.25;
+        float edge=max(abs(shadowCoord.x-0.5),abs(shadowCoord.y-0.5));
+        col*=mix(vec3(0.60,0.66,0.72),vec3(1.0),max(sun,smoothstep(0.43,0.5,edge)));
     }
     float haze = smoothstep(12.0, Distance * 1.45, dist) * 0.55;
     haze = max(haze, smoothstep(Distance * 0.74, Distance, dist));

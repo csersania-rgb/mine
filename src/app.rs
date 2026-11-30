@@ -1,6 +1,7 @@
+use crate::player::avatar::Avatar;
 use crate::{
     game::Session,
-    render::{mesh::Terrain, Renderer},
+    render::{mesh::Terrain, Renderer, View},
     settings::{Settings, DISTANCES},
     sounds::Sounds,
     storage::{timestamp, Entry, Save, Store},
@@ -46,7 +47,7 @@ impl App {
         if settings.fullscreen {
             set_fullscreen(true);
         }
-        let panorama_world = World::new(Landscape::Watershed, 41729, Default::default());
+        let panorama_world = World::new(Landscape::Continent, 41729, Default::default());
         Self {
             panorama: Terrain::new(&panorama_world),
             panorama_world,
@@ -112,7 +113,7 @@ impl App {
                     });
                 let name = self.menu.name.trim();
                 let save = Save {
-                    version: 2,
+                    version: 3,
                     name: if name.is_empty() {
                         "Новый мир"
                     } else {
@@ -209,23 +210,45 @@ impl App {
             } else {
                 None
             };
+            let (eye, forward) = session.camera();
+            let avatar = Avatar::new(
+                player,
+                session.stride,
+                session.pace,
+                session.third_person && eye.distance(player.eye()) > 0.55,
+            );
             self.renderer.scene(
                 &session.terrain,
-                player.eye(),
-                player.direction(),
-                self.settings.fov as f32,
-                DISTANCES[self.settings.distance] as f32,
+                View {
+                    eye,
+                    forward,
+                    fov: self.settings.fov as f32,
+                    distance: DISTANCES[self.settings.distance] as f32,
+                },
                 hit,
+                Some(&avatar),
             );
         } else {
             let t = (get_time() as f32 * 0.032).sin();
             let start = self.panorama_world.start_column().as_vec2();
-            let eye = vec3(start.x - 22.0 + t * 3.6, 39.0, start.y + 49.0 - t * 1.6);
-            let forward = (vec3(start.x + 18.0, 18.0, start.y - 24.0) - eye).normalize();
+            let basis = self.panorama_world.start_basis();
+            let view = start + basis * vec2(-22.0 + t * 3.6, 49.0 - t * 1.6);
+            let look = start + basis * vec2(18.0, -24.0);
+            let eye = vec3(view.x, 39.0, view.y);
+            let forward = (vec3(look.x, 18.0, look.y) - eye).normalize();
             self.panorama
                 .stream(&mut self.panorama_world, eye, 128, &self.atlas);
-            self.renderer
-                .scene(&self.panorama, eye, forward, 47., 128., None);
+            self.renderer.scene(
+                &self.panorama,
+                View {
+                    eye,
+                    forward,
+                    fov: 47.,
+                    distance: 128.,
+                },
+                None,
+                None,
+            );
         }
         let ui = Ui::new(&self.font);
         let action = match self.page {
@@ -237,6 +260,18 @@ impl App {
             Page::Play => {
                 let s = self.session.as_ref().unwrap();
                 ui::hud(&ui, &self.atlas, s.slot, &s.name, s.help, &self.settings);
+                if s.help {
+                    let p = s.player.feet.floor().as_ivec3();
+                    let biome = s.world.biome(p.xz()).map_or("Остров", |b| b.name());
+                    let info = format!("{}    {} / {} / {}", biome, p.x, p.y, p.z);
+                    ui.rect(18., 57., ui.width(&info, 14.) + 24., 25., ui::INK);
+                    ui.text(&info, 30., 75., 14., ui::CREAM);
+                    if let Some(hit) = s.target() {
+                        let name = s.world.get(hit.cell).name();
+                        ui.rect(18., 86., ui.width(name, 14.) + 24., 25., ui::INK);
+                        ui.text(name, 30., 104., 14., ui::GOLD);
+                    }
+                }
                 Action::None
             }
         };

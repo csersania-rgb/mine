@@ -42,8 +42,24 @@ fn write<T: Serialize>(path: &Path, data: &T) -> io::Result<()> {
     serde_json::to_writer(tmp.as_file_mut(), data)?;
     tmp.flush()?;
     tmp.as_file().sync_all()?;
-    tmp.persist(path)?;
-    Ok(())
+    // A Windows reader can briefly deny replacement of the destination file.
+    // Keep the completed temporary file and retry the same atomic rename.
+    let mut remaining = 4;
+    loop {
+        match tmp.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(e)
+                if cfg!(windows)
+                    && matches!(e.error.raw_os_error(), Some(5 | 32 | 33))
+                    && remaining > 0 =>
+            {
+                tmp = e.file;
+                remaining -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => return Err(e.error),
+        }
+    }
 }
 
 impl Store {
@@ -76,7 +92,7 @@ impl Store {
     }
     pub fn load(&self, id: &str) -> io::Result<Save> {
         let save: Save = read(&self.world_path(id))?;
-        if !matches!(save.version, 1 | 2) {
+        if !matches!(save.version, 1..=3) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Неизвестная версия мира",
