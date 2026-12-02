@@ -35,5 +35,8 @@ void main() {
     if(d.y<0.079+hill(a)) col=mix(mist,vec3(0.56,0.65,0.64),0.45);
     if(d.y<0.031+hill(a+1.6)*0.69) col=mix(mist,vec3(0.48,0.61,0.59),0.56);
     if(d.y<0.003) col=mist;
-    gl_FragColor=vec4(col*mix(vec3(.13,.17,.26),vec3(1.),day),1.0);
+    float luminance=dot(col,vec3(.2126,.7152,.0722));
+    vec3 night=vec3(.035,.037,.040)*luminance;
+    if(glow>.99 && disc<1.)night=col*.8;
+    gl_FragColor=vec4(mix(night,col,day),1.0);
 }

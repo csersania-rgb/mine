@@ -44,7 +44,7 @@ extern "C" Bridge* mine_ngx_open(){
         b->interop=b->open(b->device.Get());if(b->interop)break;b->device.Reset();b->context.Reset();}
     if(!b->interop)return nullptr;
     wchar_t temp[MAX_PATH]{};if(!GetTempPathW(MAX_PATH,temp))return nullptr;
-    if(NVSDK_NGX_FAILED(NVSDK_NGX_D3D11_Init_with_ProjectID("e90d1227-d08b-49ab-92ae-d239a99cf6e4",NVSDK_NGX_ENGINE_TYPE_CUSTOM,"0.12.41",temp,b->device.Get())))return nullptr;
+    if(NVSDK_NGX_FAILED(NVSDK_NGX_D3D11_Init_with_ProjectID("e90d1227-d08b-49ab-92ae-d239a99cf6e4",NVSDK_NGX_ENGINE_TYPE_CUSTOM,"0.12.42",temp,b->device.Get())))return nullptr;
     b->initialized=true;int available=0;
     if(NVSDK_NGX_FAILED(NVSDK_NGX_D3D11_GetCapabilityParameters(&b->params)) ||
        NVSDK_NGX_FAILED(b->params->Get(NVSDK_NGX_Parameter_SuperSampling_Available,&available)) || !available)return nullptr;

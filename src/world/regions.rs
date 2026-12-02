@@ -1,7 +1,7 @@
 use super::{
     geology::{Geology, Province},
     noise::{hash, noise},
-    CHUNK, SEA,
+    Landscape, CHUNK, SEA,
 };
 use crate::blocks::Block;
 use macroquad::prelude::*;
@@ -53,6 +53,10 @@ impl Biome {
         }
     }
 }
+fn ramp(value: f32, lo: f32, hi: f32) -> f32 {
+    let t = ((value - lo) / (hi - lo)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
 fn course(seed: u32, z: f32) -> f32 {
     1024.0
         + 174.0 * (noise(seed ^ 53, z / 205.0, 1.0) - 0.5)
@@ -72,12 +76,17 @@ pub struct Column {
     pub biome: Biome,
     pub surface: Block,
     pub humidity: f32,
-    mainland: bool,
+    pub tree_density: u32,
+    pub conifer_share: u8,
+    grass_density: u32,
+    landscape: Landscape,
     water: Block,
     geo: Geology,
 }
 impl Column {
-    pub fn at(seed: u32, x: i32, z: i32, mainland: bool) -> Self {
+    pub fn at(seed: u32, x: i32, z: i32, landscape: Landscape) -> Self {
+        let mainland = landscape != Landscape::Continent;
+        let revised = landscape == Landscape::Mainland;
         let region = hash(seed, x.div_euclid(BASIN), z.div_euclid(BASIN));
         let within = ivec2(x.rem_euclid(BASIN), z.rem_euclid(BASIN)).as_vec2();
         let local = basin_basis(region).transpose() * (within - BASIN_CENTER) + BASIN_CENTER;
@@ -90,21 +99,50 @@ impl Column {
             let q = start_basis(seed).transpose()
                 * ((ivec2(x, z) - START_REGION * BASIN).as_vec2() - BASIN_CENTER)
                 + BASIN_CENTER;
-            let bend =
-                course(river, q.y) + 200. * (q.y / 3100.).sin() - 200. * (1770_f32 / 3100.).sin();
             let spacing = 3550.;
+            let channel = ((q.x - 1024.) / spacing).round() as i32;
+            let channel_seed = if revised && channel != 0 {
+                hash(river, channel, 634)
+            } else {
+                river
+            };
+            let bend = course(channel_seed, q.y) + 200. * (q.y / 3100.).sin()
+                - 200. * (1770_f32 / 3100.).sin();
             let lateral = (q.x - bend + spacing * 0.5).rem_euclid(spacing) - spacing * 0.5;
-            let bank = lateral.abs() - 5.5;
-            let coast = 360.
+            let width = if revised {
+                5.5 + 6. * n(391, 360.)
+            } else {
+                5.5
+            };
+            let bank = lateral.abs() - width;
+            let coast = (if revised { 165. } else { 360. })
                 + 750. * (q.y / 8300.).cos()
                 + 380. * (q.x / 5400.).sin()
                 + (n(280, 2300.) - 0.5) * 890.
                 + (n(48, 335.) - 0.5) * 106.;
-            let ridge = (1. - (n(51, 910.) * 2. - 1.).abs()).powi(3);
+            let ridge_field = if revised {
+                let warp = vec2(n(814, 580.), n(354, 710.)) - 0.5;
+                let broad = noise(
+                    seed ^ 51,
+                    (fx + warp.x * 460.) / 910.,
+                    (fz + warp.y * 460.) / 910.,
+                );
+                broad * 0.78 + n(98, 370.) * 0.22
+            } else {
+                n(51, 910.)
+            };
+            let ridge = (1. - (ridge_field * 2. - 1.).abs()).powi(3);
             let belt = ((n(72, 2350.) - 0.69) * 4.8).clamp(0., 1.);
             let mountain = ridge * belt * 510. * (coast / 470.).clamp(0., 1.);
-            let ground =
-                SEA as f32 + coast.clamp(-260., 830.) * (0.073 + n(73, 260.) * 0.075) + mountain;
+            let foothills = if revised {
+                (n(168, 430.) - 0.5) * 24. * (coast / 200.).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let ground = SEA as f32
+                + coast.clamp(-260., 830.) * (0.073 + n(73, 260.) * 0.075)
+                + mountain
+                + foothills;
             let waterline = SEA as f32 + (coast * 0.038).max(0.);
             let valley = waterline
                 + (bank * 0.49).clamp(-3.5, 2.2)
@@ -163,13 +201,40 @@ impl Column {
             Block::FreshWater => stage,
             _ => bed,
         };
+        // A strip of patchy grass and exposed rock follows each geological contact.
+        let volcanic = if revised && geo.province == Province::Volcanic {
+            ramp(geo.boundary_distance, 0., 125.)
+                * ramp(bed as f32, 54., 118.)
+                * (0.32 + 0.59 * n(737, 145.))
+        } else {
+            0.
+        };
+        let alpine = if revised {
+            ramp(bed as f32 + (n(754, 180.) - 0.5) * 56., 172., 280.)
+        } else {
+            0.
+        };
+        let exposure = alpine.max(volcanic);
+        let forest = if revised { ramp(wet, 0.41, 0.58) } else { 0. };
+        let cool = if revised {
+            ramp(bed as f32, 65., 105.).max(1. - ramp(n(19, 900.), 0.3, 0.5))
+        } else {
+            0.
+        };
+        let taiga = ramp(wet, 0.53, 0.61) * cool;
+        let highland = if revised { alpine > 0.5 } else { bed > 220 };
+        let lava = if revised {
+            volcanic > 0.35
+        } else {
+            geo.province == Province::Volcanic && bed > 72
+        };
         let biome = if coast < 15. && bed <= SEA + 4 {
             Biome::Coast
         } else if bank < 9. && coast > 0. {
             Biome::Floodplain
-        } else if bed > 220 {
+        } else if highland {
             Biome::Highland
-        } else if geo.province == Province::Volcanic && bed > 72 {
+        } else if lava {
             Biome::Lava
         } else if wet < 0.31 {
             Biome::Steppe
@@ -180,25 +245,61 @@ impl Column {
         } else {
             Biome::Meadow
         };
+        let exposed = if revised {
+            exposure > 0.
+                && water == Block::Air
+                && !matches!(biome, Biome::Coast | Biome::Floodplain)
+                && exposure > 0.10 + 0.80 * (0.68 * n(713, 56.) + 0.32 * n(523, 15.))
+        } else {
+            matches!(biome, Biome::Highland | Biome::Lava)
+        };
         let surface = match biome {
             Biome::Coast => Block::Sand,
             Biome::Floodplain if water.liquid() && wet > 0.38 => Block::Silt,
             Biome::Floodplain if bank.abs() < 4. && wet > 0.31 => Block::Clay,
-            Biome::Steppe if n(83, 24.) > if mainland { 0.79 } else { 0.54 } => Block::RedClay,
-            Biome::Taiga | Biome::Woodland if n(79, 14.) > 0.57 => Block::Moss,
             Biome::Highland if mainland && bed as f32 > 285. + n(17, 150.) * 100. => Block::Snow,
             Biome::Highland if mainland && bed < 250 && n(16, 43.) > 0.70 => Block::Cobblestone,
-            Biome::Highland | Biome::Lava => geo.rock(seed, ivec3(x, bed, z), bed, mainland),
+            _ if exposed => geo.rock(seed, ivec3(x, bed, z), bed, landscape),
+            Biome::Steppe if n(83, 24.) > if mainland { 0.79 } else { 0.54 } => Block::RedClay,
+            Biome::Taiga | Biome::Woodland | Biome::Meadow if revised => {
+                let moss_threshold = 0.95 - 0.38 * forest + 0.26 * taiga;
+                if n(79, 14.) > moss_threshold {
+                    Block::Moss
+                } else {
+                    Block::Grass
+                }
+            }
+            Biome::Taiga | Biome::Woodland if n(79, 14.) > 0.57 => Block::Moss,
             _ => Block::Grass,
+        };
+        let (tree_density, grass_density) = if revised {
+            let bank_factor = if coast > 0. { ramp(bank, 0., 18.) } else { 1. };
+            let inland = ramp(coast, -1., 29.) * bank_factor;
+            let canopy = (0.4 + 83. * forest - 12. * taiga) * (1. - exposure).powi(2) * inland;
+            let grass =
+                (27. + 28. * ramp(wet, 0.23, 0.43) - 34. * forest - 6. * taiga) * (1. - exposure);
+            (canopy.round() as u32, grass.round() as u32)
+        } else {
+            match biome {
+                Biome::Meadow => (9, 55),
+                Biome::Steppe => (0, 36),
+                Biome::Floodplain => (18, 37),
+                Biome::Woodland => (85, 22),
+                Biome::Taiga => (70, 14),
+                _ => (0, 0),
+            }
         };
         Self {
             bed,
             level,
             biome,
             humidity: wet,
+            tree_density,
+            conifer_share: ((0.24 * forest + 0.76 * taiga) * 100.).round() as u8,
+            grass_density,
             surface,
             water,
-            mainland,
+            landscape,
             geo,
         }
     }
@@ -220,7 +321,7 @@ impl Column {
                 _ => {}
             }
         }
-        self.geo.rock(seed, p, self.bed, self.mainland)
+        self.geo.rock(seed, p, self.bed, self.landscape)
     }
 }
 
@@ -232,10 +333,10 @@ pub struct Region {
     pub highest: i32,
 }
 impl Region {
-    pub fn new(seed: u32, key: IVec2, mainland: bool) -> Self {
+    pub fn new(seed: u32, key: IVec2, landscape: Landscape) -> Self {
         let origin = key * CHUNK;
         let columns: Vec<_> = (0..CHUNK * CHUNK)
-            .map(|i| Column::at(seed, origin.x + i % CHUNK, origin.y + i / CHUNK, mainland))
+            .map(|i| Column::at(seed, origin.x + i % CHUNK, origin.y + i / CHUNK, landscape))
             .collect();
         let highest = columns.iter().map(|c| c.level).max().unwrap();
         let mut r = Self {
@@ -244,22 +345,14 @@ impl Region {
             edits: HashMap::new(),
             highest,
         };
-        super::vegetation::populate(&mut r, origin, seed, mainland);
+        super::vegetation::populate(&mut r, origin, seed, landscape);
         for (i, c) in r.columns.iter().enumerate() {
             if c.bed != c.level || !matches!(c.surface, Block::Grass | Block::Moss) {
                 continue;
             }
-            let density = match c.biome {
-                Biome::Meadow => 55,
-                Biome::Steppe => 36,
-                Biome::Floodplain => 37,
-                Biome::Woodland => 22,
-                Biome::Taiga => 14,
-                _ => 0,
-            };
             let x = origin.x + i as i32 % CHUNK;
             let z = origin.y + i as i32 / CHUNK;
-            if hash(seed ^ 419, x, z) % 100 < density {
+            if hash(seed ^ 419, x, z) % 100 < c.grass_density {
                 r.objects
                     .entry(ivec3(x, c.bed + 1, z))
                     .or_insert(Block::TallGrass);
@@ -301,7 +394,7 @@ mod tests {
         for i in 0..48_000 {
             let x = (hash(seed, i, 78) % 128_000) as i32;
             let z = (hash(seed, 26, i) % 128_000) as i32;
-            let c = Column::at(seed, x, z, true);
+            let c = Column::at(seed, x, z, Landscape::Mainland);
             biomes.insert(c.biome);
             surfaces.insert(c.surface);
             for depth in [4, 9, 16, 32, 48, 65, 103, 137, 246, 378, 451] {
@@ -377,7 +470,16 @@ mod tests {
             let x = (hash(461, i, 78) % 128000) as i32;
             let z = (hash(461, 26, i) % 128000) as i32;
             for (index, mainland) in [false, true].into_iter().enumerate() {
-                let c = Column::at(751, x, z, mainland);
+                let c = Column::at(
+                    751,
+                    x,
+                    z,
+                    if mainland {
+                        Landscape::Mainland
+                    } else {
+                        Landscape::Continent
+                    },
+                );
                 mountain[index] += usize::from(c.biome == Biome::Highland);
                 clay[index] += usize::from(c.surface == Block::RedClay);
             }
@@ -385,7 +487,7 @@ mod tests {
             if edge > 0
                 && [edge - 1, edge]
                     .iter()
-                    .all(|&x| Column::at(751, x, z, true).bed > SEA)
+                    .all(|&x| Column::at(751, x, z, Landscape::Mainland).bed > SEA)
             {
                 land_crossings += 1;
             }
@@ -395,21 +497,80 @@ mod tests {
         assert!(clay[1] < clay[0], "{clay:?}");
         for seed in 0..64 {
             let p = start(seed);
-            let bank = Column::at(seed, p.x, p.y, true);
+            let bank = Column::at(seed, p.x, p.y, Landscape::Mainland);
             assert_eq!(bank.bed, bank.level, "seed {seed}");
             let stream = p + (start_basis(seed) * vec2(13., 0.)).as_ivec2();
             assert_eq!(
-                Column::at(seed, stream.x, stream.y, true).water,
+                Column::at(seed, stream.x, stream.y, Landscape::Mainland).water,
                 Block::FreshWater,
                 "seed {seed}"
             );
         }
     }
     #[test]
+    fn mainland_water_and_deposit_coverage() {
+        // Sample the same world coordinates in the old and current generators.
+        #[derive(Default, Debug)]
+        struct Counts {
+            water: usize,
+            highland: usize,
+            glass: usize,
+            salt: usize,
+            lava: usize,
+            lava_glass: usize,
+            taiga: usize,
+            moss: usize,
+            mixed_margin: usize,
+        }
+        let mut counts = [Counts::default(), Counts::default()];
+        let samples = 3 * 96_000;
+        for seed in [730, 41729, 2911] {
+            for i in 0..96_000 {
+                let x = (hash(seed, i, 78) % 128000) as i32;
+                let z = (hash(seed, 26, i) % 128000) as i32;
+                for (j, version) in [Landscape::MainlandV4, Landscape::Mainland]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let c = Column::at(seed, x, z, version);
+                    let total = &mut counts[j];
+                    total.water += usize::from(c.water.liquid());
+                    match c.biome {
+                        Biome::Highland => {
+                            total.highland += 1;
+                            total.glass += usize::from(c.surface == Block::Obsidian);
+                            total.salt += usize::from(c.surface == Block::Halite);
+                        }
+                        Biome::Lava => {
+                            total.lava += 1;
+                            total.lava_glass += usize::from(c.surface == Block::Obsidian);
+                            total.mixed_margin +=
+                                usize::from(c.surface == Block::Grass && c.tree_density > 0);
+                        }
+                        Biome::Taiga => {
+                            total.taiga += 1;
+                            total.moss += usize::from(c.surface == Block::Moss);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let [old, new] = &counts;
+        eprintln!("coverage ({} columns per version): {:?}", samples, counts);
+        assert!(new.water > old.water + samples / 20);
+        assert!(new.glass * old.highland * 2 < old.glass * new.highland);
+        assert!(new.salt * old.highland * 2 < old.salt * new.highland);
+        assert!(new.lava_glass * old.lava * 2 < old.lava_glass * new.lava);
+        assert!(new.moss * old.taiga * 2 < old.moss * new.taiga);
+        assert!(new.mixed_margin > new.lava / 20);
+    }
+
+    #[test]
     fn player_starts_on_dry_land_beside_a_downhill_freshwater_channel() {
         for seed in 0..64 {
             let spawn = start(seed);
-            let c = Column::at(seed, spawn.x, spawn.y, false);
+            let c = Column::at(seed, spawn.x, spawn.y, Landscape::Continent);
             assert_eq!(c.level, c.bed, "seed {seed}");
             let region = hash(seed, 31, 31);
             let mut last = i32::MAX;
@@ -419,7 +580,7 @@ mod tests {
                 let point = START_REGION * BASIN
                     + (basin_basis(region) * (ivec2(x, z).as_vec2() - BASIN_CENTER) + BASIN_CENTER)
                         .as_ivec2();
-                let col = Column::at(seed, point.x, point.y, false);
+                let col = Column::at(seed, point.x, point.y, Landscape::Continent);
                 assert!(col.level <= last);
                 last = col.level;
                 if col.water == Block::Water {

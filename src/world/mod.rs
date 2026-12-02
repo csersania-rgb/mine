@@ -23,6 +23,7 @@ pub enum Landscape {
     Classic,
     Watershed,
     Continent,
+    MainlandV4,
     Mainland,
 }
 
@@ -31,18 +32,18 @@ impl Landscape {
         match self {
             Self::Classic => legacy::SIZE,
             Self::Watershed => ISLAND_SIZE,
-            Self::Mainland | Self::Continent => 128_000,
+            Self::Continent | Self::MainlandV4 | Self::Mainland => 128_000,
         }
     }
     pub fn bottom(self) -> i32 {
-        if matches!(self, Self::Continent | Self::Mainland) {
+        if matches!(self, Self::Continent | Self::Mainland | Self::MainlandV4) {
             -512
         } else {
             0
         }
     }
     pub fn top(self) -> i32 {
-        if matches!(self, Self::Continent | Self::Mainland) {
+        if matches!(self, Self::Continent | Self::Mainland | Self::MainlandV4) {
             1536
         } else {
             HEIGHT - 1
@@ -136,21 +137,20 @@ impl World {
         if !self.contains_chunk(key) || self.chunks.contains_key(&key) {
             return;
         }
-        let mut chunk =
-            match self.landscape {
-                Landscape::Mainland | Landscape::Continent => Resident::Region(
-                    regions::Region::new(self.seed, key, self.landscape == Landscape::Mainland),
-                ),
-                old => {
-                    let mut c = Chunk::new(key);
-                    if old == Landscape::Classic {
-                        legacy::populate(&mut c, self.seed);
-                    } else {
-                        generator::populate(&mut c, self.seed);
-                    }
-                    Resident::Old(c)
+        let mut chunk = match self.landscape {
+            Landscape::Continent | Landscape::MainlandV4 | Landscape::Mainland => {
+                Resident::Region(regions::Region::new(self.seed, key, self.landscape))
+            }
+            old => {
+                let mut c = Chunk::new(key);
+                if old == Landscape::Classic {
+                    legacy::populate(&mut c, self.seed);
+                } else {
+                    generator::populate(&mut c, self.seed);
                 }
-            };
+                Resident::Old(c)
+            }
+        };
         let origin = key * CHUNK;
         for z in origin.y..origin.y + CHUNK {
             let start = self.index(ivec3(origin.x, self.landscape.bottom(), z));
@@ -256,7 +256,10 @@ impl World {
     pub fn edit(&mut self, p: IVec3, block: Block) -> bool {
         if !self.in_bounds(p)
             || (p.y == self.landscape.bottom()
-                && !matches!(self.landscape, Landscape::Continent | Landscape::Mainland))
+                && !matches!(
+                    self.landscape,
+                    Landscape::Continent | Landscape::Mainland | Landscape::MainlandV4
+                ))
             || self.get(p) == block
         {
             return false;
@@ -305,26 +308,24 @@ impl World {
         self.region(p).map(|r| r.column(p).biome)
     }
     pub fn tree_anchor(&self, gx: i32, gz: i32) -> Option<(IVec3, i32, bool, u32)> {
-        if !matches!(self.landscape, Landscape::Continent | Landscape::Mainland) {
+        if !matches!(
+            self.landscape,
+            Landscape::Continent | Landscape::Mainland | Landscape::MainlandV4
+        ) {
             return None;
         }
-        vegetation::anchor(
-            self.seed,
-            gx,
-            gz,
-            self.start_column(),
-            self.landscape == Landscape::Mainland,
-        )
+        vegetation::anchor(self.seed, gx, gz, self.start_column(), self.landscape)
     }
     pub fn overview(&self, p: IVec2) -> (i32, Block) {
         if p.min_element() < 0 || p.max_element() >= self.landscape.size() {
             return (SEA, Block::Water);
         }
         match self.landscape {
-            Landscape::Mainland | Landscape::Continent => {
-                let c = self.region(p).map(|r| r.column(p)).unwrap_or_else(|| {
-                    regions::Column::at(self.seed, p.x, p.y, self.landscape == Landscape::Mainland)
-                });
+            Landscape::Continent | Landscape::MainlandV4 | Landscape::Mainland => {
+                let c = self
+                    .region(p)
+                    .map(|r| r.column(p))
+                    .unwrap_or_else(|| regions::Column::at(self.seed, p.x, p.y, self.landscape));
                 (
                     c.level,
                     if c.level > c.bed {
@@ -360,7 +361,9 @@ impl World {
     }
     pub fn start_basis(&self) -> Mat2 {
         match self.landscape {
-            Landscape::Mainland | Landscape::Continent => regions::start_basis(self.seed),
+            Landscape::Continent | Landscape::MainlandV4 | Landscape::Mainland => {
+                regions::start_basis(self.seed)
+            }
             _ => Mat2::IDENTITY,
         }
     }
@@ -368,7 +371,9 @@ impl World {
         match self.landscape {
             Landscape::Classic => ivec2(64, 83),
             Landscape::Watershed => generator::start(self.seed),
-            Landscape::Mainland | Landscape::Continent => regions::start(self.seed),
+            Landscape::Continent | Landscape::MainlandV4 | Landscape::Mainland => {
+                regions::start(self.seed)
+            }
         }
     }
     pub fn spawn(&self) -> Vec3 {

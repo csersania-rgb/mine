@@ -29,7 +29,7 @@ void main(){
         float density=max(0.,n-.48)*smoothstep(0.,.19,height)*smoothstep(0.,.26,1.-height);
         density*=1.-smoothstep(Range*.80,Range,length((s-camera).xz));
         float t=exp(-density*stepLen*.085);
-        vec3 cloud=mix(vec3(.48,.55,.62),vec3(.98,.97,.93),height)*mix(.12,1.,Day);
+        vec3 cloud=mix(vec3(mix(.045,.090,height)),mix(vec3(.48,.55,.62),vec3(.98,.97,.93),height),Day);
         scattered+=trans*(1.-t)*cloud;trans*=t;
         if(trans<.025)break;
     }

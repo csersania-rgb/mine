@@ -1,7 +1,7 @@
 use super::{
     noise::hash,
     regions::{self, Biome, Column, Region},
-    CHUNK,
+    Landscape, CHUNK,
 };
 use crate::blocks::Block;
 use macroquad::prelude::*;
@@ -11,27 +11,24 @@ pub(super) fn anchor(
     gx: i32,
     gz: i32,
     start: IVec2,
-    mainland: bool,
+    landscape: Landscape,
 ) -> Option<(IVec3, i32, bool, u32)> {
     let r = hash(seed ^ 123, gx, gz);
     let x = gx * 8 + (r % 7) as i32;
     let z = gz * 8 + ((r >> 4) % 7) as i32;
-    let c = Column::at(seed, x, z, mainland);
-    let density = match c.biome {
-        Biome::Woodland => 85,
-        Biome::Taiga => 70,
-        Biome::Floodplain => 18,
-        Biome::Meadow => 9,
-        _ => 0,
-    };
+    let c = Column::at(seed, x, z, landscape);
     if c.bed != c.level
-        || r % 100 >= density
+        || r % 100 >= c.tree_density
         || !matches!(c.surface, Block::Moss | Block::Grass)
         || (ivec2(x, z) - start).abs().max_element() < 6
     {
         return None;
     }
-    let pine = c.biome == Biome::Taiga || (c.biome == Biome::Woodland && r.is_multiple_of(4));
+    let pine = if landscape == Landscape::Mainland {
+        (r >> 12) % 100 < u32::from(c.conifer_share)
+    } else {
+        c.biome == Biome::Taiga || (c.biome == Biome::Woodland && r.is_multiple_of(4))
+    };
     let feet = ivec3(x, c.bed + 1, z);
     let h = if pine {
         12 + (r % 7) as i32
@@ -42,11 +39,11 @@ pub(super) fn anchor(
 }
 
 // Tree anchors are replayed in neighbours so entire branches survive streaming.
-pub(super) fn populate(region: &mut Region, origin: IVec2, seed: u32, mainland: bool) {
+pub(super) fn populate(region: &mut Region, origin: IVec2, seed: u32, landscape: Landscape) {
     let start = regions::start(seed);
     for gz in (origin.y - 13).div_euclid(8)..=(origin.y + CHUNK + 6) / 8 {
         for gx in (origin.x - 13).div_euclid(8)..=(origin.x + CHUNK + 6) / 8 {
-            let Some((feet, h, pine, r)) = anchor(seed, gx, gz, start, mainland) else {
+            let Some((feet, h, pine, r)) = anchor(seed, gx, gz, start, landscape) else {
                 continue;
             };
             let bark = Block::tree_bark(pine, r);
@@ -91,7 +88,7 @@ pub(super) fn populate(region: &mut Region, origin: IVec2, seed: u32, mainland: 
                 .enumerate()
             {
                 let root = feet + dir;
-                let col = Column::at(seed, root.x, root.z, mainland);
+                let col = Column::at(seed, root.x, root.z, landscape);
                 if col.bed == col.level && (col.bed + 1 - root.y).abs() <= 1 {
                     place(
                         ivec3(root.x, col.bed + 1, root.z),

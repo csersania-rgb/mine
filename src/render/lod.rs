@@ -142,10 +142,29 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
     let divisions = 16;
     let row = divisions + 1;
     let step = span / divisions;
+    let colors = textures::average_albedo();
+    let ground_color = |block: Block, humidity: f32| {
+        let tile = block.tile(1);
+        let color =
+            Vec3::from_array(colors[tile].map(f32::from)) * textures::climate_tint(tile, humidity);
+        color.extend(if block == Block::Grass { 255. } else { 0. })
+    };
     let samples: Vec<_> = (0..row * row)
         .map(|i| {
             let p = ivec2(x + i % row * step, z + i / row * step);
             let (h, b) = world.overview(p);
+            let humidity = world.climate(p);
+            let mut color = ground_color(b, humidity);
+            // A coarse vertex represents an area. A single ore or grass block at
+            // its centre should not colour a whole mountainside.
+            if step >= 8 {
+                let offset = step / 4;
+                for dir in [ivec2(-1, -1), ivec2(1, -1), ivec2(1, 1), ivec2(-1, 1)] {
+                    let q = p + dir * offset;
+                    color += ground_color(world.overview(q).1, world.climate(q));
+                }
+                color *= 0.2;
+            }
             (
                 vec3(
                     p.x as f32,
@@ -153,11 +172,11 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
                     p.y as f32,
                 ),
                 b.tile(1) as u8,
-                world.climate(p),
+                humidity,
+                color,
             )
         })
         .collect();
-    let colors = crate::textures::average_albedo();
     let mut packed = Vec::new();
     let mut stitches = Vec::new();
     let mut fallback = Mesh {
@@ -182,14 +201,18 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
         {
             let i = ((p.x as i32 - x) / step).clamp(0, divisions);
             let j = ((p.z as i32 - z) / step).clamp(0, divisions);
-            let (_, surface, humidity) = samples[(j * row + i) as usize];
+            let (_, surface, humidity, filtered) = samples[(j * row + i) as usize];
             let material = if face == 13 { surface } else { tile };
             let climate = textures::climate_tint(material as usize, humidity);
-            let color = Vec3::from_array(colors[material as usize].map(f32::from)) * climate;
+            let color = if face == 13 {
+                filtered.truncate()
+            } else {
+                Vec3::from_array(colors[material as usize].map(f32::from)) * climate
+            };
             let tint = if face == 13 {
                 let [r, g, b] = color.to_array().map(|v| v as u8);
                 // Interpolate the turf coverage along with the material colour.
-                [r, g, b, if material == 0 { 255 } else { 0 }]
+                [r, g, b, filtered.w.round() as u8]
             } else {
                 let [r, g, b] = (climate * shade as f32).to_array().map(|v| v as u8);
                 [r, g, b, 255]

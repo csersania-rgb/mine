@@ -1,4 +1,7 @@
-use super::noise::{hash, noise};
+use super::{
+    noise::{hash, noise},
+    Landscape,
+};
 use crate::blocks::Block;
 use macroquad::prelude::*;
 
@@ -18,14 +21,15 @@ pub struct Geology {
     pub province: Province,
     offset: i32,
     facies: u32,
+    pub boundary_distance: f32,
 }
 
 impl Geology {
     pub fn at(seed: u32, x: i32, z: i32) -> Self {
         let (fx, fz) = (x as f32, z as f32);
-        let gx = ((fx + 210.0 * noise(seed ^ 21, fx / 670.0, fz / 670.0)) / 760.0).floor() as i32;
-        let gz = ((fz + 250.0 * noise(seed ^ 100, fx / 530.0, fz / 530.0)) / 760.0).floor() as i32;
-        let facies = hash(seed ^ 303, gx, gz);
+        let gx = (fx + 210.0 * noise(seed ^ 21, fx / 670.0, fz / 670.0)) / 760.0;
+        let gz = (fz + 250.0 * noise(seed ^ 100, fx / 530.0, fz / 530.0)) / 760.0;
+        let facies = hash(seed ^ 303, gx.floor() as i32, gz.floor() as i32);
         let province = [
             Province::Basin,
             Province::Carbonate,
@@ -41,10 +45,16 @@ impl Geology {
             province,
             offset,
             facies,
+            boundary_distance: 760.
+                * gx.fract()
+                    .min(1. - gx.fract())
+                    .min(gz.fract().min(1. - gz.fract())),
         }
     }
-    pub fn rock(self, seed: u32, p: IVec3, surface: i32, mainland: bool) -> Block {
+    pub fn rock(self, seed: u32, p: IVec3, surface: i32, landscape: Landscape) -> Block {
         use Block::*;
+        let mainland = landscape != Landscape::Continent;
+        let revised = landscape == Landscape::Mainland;
         let depth = surface - p.y;
         let layer = (p.y + self.offset).rem_euclid(112);
         let host = match self.province {
@@ -60,7 +70,9 @@ impl Geology {
             },
             Province::Carbonate => match layer {
                 0..=3 => Gypsum,
-                13..=23 => Halite,
+                // Weathering removes exposed salt; thicker beds survive at depth.
+                13..=23 if !revised || depth >= 32 => Halite,
+                16..=18 if noise(seed ^ 817, p.x as f32 / 34., p.z as f32 / 34.) > 0.80 => Halite,
                 24..=44 => Chalk,
                 45..=58 => Shale,
                 _ => Limestone,
@@ -78,7 +90,8 @@ impl Geology {
                 _ => Gneiss,
             },
             Province::Volcanic => match layer {
-                0..=8 => Obsidian,
+                0..=8 if !revised => Obsidian,
+                1..=3 if noise(seed ^ 1729, p.x as f32 / 41., p.z as f32 / 41.) > 0.72 => Obsidian,
                 9..=37 => Andesite,
                 _ => Basalt,
             },

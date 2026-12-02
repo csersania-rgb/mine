@@ -134,7 +134,7 @@ impl App {
                     });
                 let name = self.menu.name.trim();
                 let save = Save {
-                    version: 4,
+                    version: 5,
                     name: if name.is_empty() {
                         "Новый мир"
                     } else {

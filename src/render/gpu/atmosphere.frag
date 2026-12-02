@@ -8,7 +8,9 @@ layout(binding=12) uniform sampler2D Clouds;
 uniform vec3 Solar;
 vec3 skyColor(vec3 d){
  float mu=max(0.,dot(d,Sun));
- vec3 sky=mix(vec3(.24,.46,.74),vec3(.76,.82,.84),exp(-max(d.y,0.)*3.2))*mix(vec3(.034,.048,.11),vec3(1.),Day);
+ float horizon=exp(-max(d.y,0.)*3.2);
+ vec3 night=mix(vec3(.013,.014,.016),vec3(.033,.035,.037),horizon);
+ vec3 sky=mix(night,mix(vec3(.24,.46,.74),vec3(.76,.82,.84),horizon),Day);
  sky+=vec3(1.,.77,.48)*pow(max(dot(Solar,d),0.),48.)*.17;
  vec3 side=normalize(cross(Sun,vec3(0,1,0)));
  vec2 disc=vec2(dot(d,side),dot(d,cross(side,Sun)))/.018;
@@ -49,7 +51,7 @@ void main(){
     float stepT=exp(-density*spacing);
     vec3 q=(Light*vec4(s,1.)).xyz*.5+.5;
     float light=1.;if(all(greaterThan(q,vec3(0)))&&all(lessThan(q,vec3(1))))light=texture(ShadowMap,vec3(q.xy,q.z-.001));
-    scattered+=trans*(1.-stepT)*(vec3(.51,.64,.75)+vec3(.98,.80,.51)*phase*light);trans*=stepT;
+    scattered+=trans*(1.-stepT)*mix(vec3(.055,.056,.058),vec3(.51,.64,.75)+vec3(.98,.80,.51)*phase*light,Day);trans*=stepT;
  }
  bool background=texture(Depth,uv).r>=1.;
  if(background)base=skyColor(direction);

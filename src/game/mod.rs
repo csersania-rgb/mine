@@ -64,7 +64,8 @@ impl Session {
             1 => Landscape::Classic,
             2 => Landscape::Watershed,
             3 => Landscape::Continent,
-            4 => Landscape::Mainland,
+            4 => Landscape::MainlandV4,
+            5 => Landscape::Mainland,
             _ => unreachable!("validated save version"),
         };
         let mut world = World::new(landscape, save.seed, save.edits);
@@ -112,7 +113,8 @@ impl Session {
                     Landscape::Classic => 1,
                     Landscape::Watershed => 2,
                     Landscape::Continent => 3,
-                    Landscape::Mainland => 4,
+                    Landscape::MainlandV4 => 4,
+                    Landscape::Mainland => 5,
                 },
                 name: self.name.clone(),
                 seed: self.seed,
