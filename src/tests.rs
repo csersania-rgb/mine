@@ -166,6 +166,7 @@ fn saves_restore_modified_blocks_camera_and_slot_after_reopening() {
         pose: Some(player.pose()),
         slot: 3,
         creative: false,
+        progress: Default::default(),
     };
     store.save("123", &save).unwrap();
     world.edit(pos, Block::Planks);
@@ -283,6 +284,7 @@ fn distant_chunks_unload_and_restore_edits_in_either_visit_order() {
                 pose: Some(pose),
                 slot: 8,
                 creative: false,
+                progress: Default::default(),
             },
         )
         .unwrap();
@@ -339,6 +341,7 @@ fn continent_restores_edits_at_the_floor_ceiling_and_outer_edge() {
                 pose: None,
                 slot: blocks::PALETTE.len() - 1,
                 creative: false,
+                progress: Default::default(),
             },
         )
         .unwrap();
@@ -442,6 +445,7 @@ fn creative_flight_hovers_descends_and_survives_reopening_the_world() {
             pose: Some(player.pose()),
             slot: 0,
             creative: player.creative,
+            progress: Default::default(),
         },
     );
     let dir = tempfile::tempdir().unwrap();
@@ -541,6 +545,7 @@ fn delete_removes_only_the_selected_save_and_old_controls_gain_crouch() {
         pose: None,
         slot: 0,
         creative: false,
+        progress: Default::default(),
     };
     store.save("1", &save).unwrap();
     store.save("2", &save).unwrap();
@@ -553,4 +558,183 @@ fn delete_removes_only_the_selected_save_and_old_controls_gain_crouch() {
     assert_eq!(settings.keys[0], KeyCode::S);
     assert_eq!(settings.keys[6], KeyCode::LeftControl);
     assert_eq!(settings.fps_limit, 120);
+}
+
+#[test]
+fn mined_items_drop_then_fill_stacks_and_keep_overflow_on_ground() {
+    let (world, player) = platform();
+    let mut inv = game::inventory::Progress::default();
+    assert!(inv.slots.iter().all(|s| s.count == 0));
+    let p = player.feet.floor().as_ivec3();
+    for _ in 0..67 {
+        inv.drop_block(Block::Granite, p);
+    }
+    assert_eq!(inv.drops.len(), 2);
+    assert_eq!(inv.drops[0].stack.count, 64);
+    inv.tick(&world, player.feet, 0.04);
+    assert_eq!(inv.slots[0].count, 0);
+    for _ in 0..28 {
+        inv.tick(&world, player.feet, 0.04);
+    }
+    assert!(inv.drops.is_empty());
+    assert_eq!(inv.slots[0].count, 64);
+    assert_eq!(inv.slots[1].count, 3);
+}
+#[test]
+fn commands_and_placement_restore_with_world() {
+    let mut s = game::Session::open(
+        "test".into(),
+        Save {
+            version: 3,
+            name: "Q".into(),
+            seed: 42,
+            edits: Default::default(),
+            pose: None,
+            slot: 0,
+            creative: false,
+            progress: Default::default(),
+        },
+    );
+    assert!(s.command("/tp nan 30 30").contains("Недоступ"));
+    s.command("/speed 2.5");
+    s.command("/speed -1");
+    s.command("/time set night");
+    s.command("/cm");
+    s.player.toggle_flight();
+    assert!(s.player.creative && !s.player.flying);
+    assert_eq!(s.player.speed, 2.5);
+    s.command("/tp 63800 1300 64100");
+    assert_eq!(s.player.feet, vec3(63800., 1300., 64100.));
+    let p = s.player.feet.as_ivec3() - IVec3::X;
+    s.world.edit(p, Block::Grass);
+    s.world.set_facing(p, std::f32::consts::FRAC_PI_2);
+    let style = s.world.appearance(p);
+    assert_eq!(style % 4, 1);
+    s.progress.drop_block(Block::Clay, p);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store(dir.path().into());
+    s.save(&store).unwrap();
+    let loaded = game::Session::open("test".into(), store.load("test").unwrap());
+    assert_eq!(loaded.world.time, 18000);
+    assert_eq!(loaded.world.appearance(p), style);
+    assert_eq!(loaded.progress.drops.len(), 1);
+    assert_eq!(loaded.player.speed, 2.5);
+    assert!(!loaded.player.flying);
+}
+
+#[test]
+fn stacks_merge_to_sixty_four_and_throw_without_copying_items() {
+    use game::inventory::{Progress, Stack};
+    let mut progress = Progress::default();
+    for (i, count) in [(0, 59), (12, 15)] {
+        progress.slots[i] = Stack {
+            block: Block::Cobblestone,
+            count,
+        };
+    }
+    progress.transfer(12, 0);
+    assert_eq!(
+        (progress.slots[0].count, progress.slots[12].count),
+        (64, 10)
+    );
+    progress.transfer(12, 36);
+    assert_eq!(progress.slots[36].count, 0);
+    progress.toss(0, false, Vec3::ZERO);
+    progress.toss(12, true, Vec3::ZERO);
+    assert_eq!(
+        (progress.drops[0].stack.count, progress.drops[1].stack.count),
+        (1, 10)
+    );
+    assert_eq!((progress.slots[0].count, progress.slots[12].count), (63, 0));
+}
+#[test]
+fn diagonal_flight_retains_speed_at_large_world_coordinates() {
+    let mut w = World::new(Landscape::Mainland, 710, Edits::new());
+    let start = vec3(126000.5, 1460., 126000.5);
+    w.load_neighbours(start.xz().as_ivec2() / CHUNK);
+    let mut p = Player::spawn(
+        &w,
+        Some(Pose {
+            feet: start.to_array(),
+            yaw: 0.,
+            pitch: 0.,
+        }),
+    );
+    p.command("/cm");
+    for _ in 0..480 {
+        p.update(
+            &w,
+            &Motion {
+                forward: 1.,
+                strafe: 1.,
+                ..still()
+            },
+            1. / 480.,
+        );
+    }
+    let displacement = p.feet - start;
+    assert!((displacement.length() - 11.).abs() < 0.025);
+    assert!((displacement.x + displacement.z).abs() < 0.01);
+}
+#[test]
+fn thin_knots_leave_empty_space_inside_their_voxel() {
+    let (mut w, _) = platform();
+    let cell = ivec3(7, 54, 14);
+    w.edit(cell, Block::KnotSixth);
+    let (lo, hi) = w.detail_bounds(cell, Block::KnotSixth).unwrap();
+    assert!((hi.y - lo.y - 1. / 6.).abs() < 0.001);
+    let along = |y| ray::cast(&w, vec3(5.5, y, (lo.z + hi.z) * 0.5), Vec3::X, 3.);
+    assert!(along(cell.y as f32 + 0.94).is_none());
+    assert_eq!(along((lo.y + hi.y) * 0.5).unwrap().cell, cell);
+}
+
+#[test]
+fn log_axis_follows_the_face_it_was_attached_to() {
+    let (mut w, p) = platform();
+    let cell = ivec3(8, 53, 20);
+    w.edit(cell, Block::Stone);
+    for (normal, block) in [
+        (IVec3::Y, Block::Log),
+        (IVec3::NEG_Y, Block::Log),
+        (IVec3::X, Block::LogX),
+        (IVec3::NEG_Z, Block::LogZ),
+    ] {
+        assert_eq!(
+            game::edit_target(&mut w, &p, ray::Hit { cell, normal }, Block::Log),
+            Some(cell + normal)
+        );
+        assert_eq!(w.get(cell + normal), block);
+        assert_eq!(block.face_tile(normal), Block::Log.tile(1));
+    }
+}
+
+#[test]
+fn daylight_wraps_at_midnight_and_resumes_from_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store(dir.path().into());
+    let mut s = game::Session::open(
+        "time".into(),
+        Save {
+            version: 4,
+            seed: 281,
+            name: "Часы".into(),
+            edits: Default::default(),
+            pose: None,
+            slot: 0,
+            creative: false,
+            progress: Default::default(),
+        },
+    );
+    s.command("/time set 23999");
+    for _ in 0..4 {
+        s.advance_time(0.025);
+    }
+    assert_eq!(s.world.time, 1);
+    s.save(&store).unwrap();
+    assert_eq!(
+        game::Session::open("time".into(), store.load("time").unwrap())
+            .world
+            .time,
+        1
+    );
 }

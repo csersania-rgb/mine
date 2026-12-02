@@ -1,23 +1,30 @@
 #version 430 core
+layout(binding=9) uniform sampler2D Ready;
 layout(binding=4) uniform sampler2DArray Albedo;
 layout(binding=5) uniform sampler2DArray Detail;
 layout(binding=6) uniform sampler2DShadow ShadowMap;
 layout(binding=7) uniform sampler3D Radiance;
 in vec3 local;in vec2 uv;in vec4 tint;flat in int tile;flat in int face;
+flat in uint edges;flat in int rotation;
+uniform float Near,Day;uniform int Cutout;uniform vec3 Sun;
 uniform vec3 Origin,Eye,Grid,Hit;
-uniform mat4 Light;
+layout(binding=10) uniform sampler2DShadow MovingMap;uniform mat4 MovingLight;uniform mat4 Light,FarLight;layout(binding=8) uniform sampler2DShadow FarMap;
 uniform float Range,Clock;uniform int GI;
 out vec4 color;
-const vec3 sun=vec3(-0.435,0.744,-0.508);
+#define sun Sun
 float sunlight(vec3 p){
     vec3 q=(Light*vec4(p,1)).xyz*0.5+0.5;
-    if(any(lessThan(q,vec3(0)))||any(greaterThan(q,vec3(1))))return 1.;
+    vec3 f=(FarLight*vec4(p,1.)).xyz*.5+.5;
+    float farShadow=1.;
+    if(all(greaterThan(f,vec3(.002))) && all(lessThan(f,vec3(.998))))
+        farShadow=mix(texture(FarMap,vec3(f.xy,f.z-.00035)),1.,smoothstep(.43,.5,max(abs(f.x-.5),abs(f.y-.5))));
+    if(any(lessThan(q,vec3(0)))||any(greaterThan(q,vec3(1))))return farShadow;
     float sum=0.;
     for(int i=0;i<4;i++){
         vec2 o=(vec2(i&1,i>>1)-.5)*1.45/vec2(textureSize(ShadowMap,0));
         sum+=texture(ShadowMap,vec3(q.xy+o,q.z-.00023));
     }
-    return mix(sum*.25,1.,smoothstep(.45,.5,max(abs(q.x-.5),abs(q.y-.5))));
+    return mix(sum*.25,farShadow,smoothstep(.45,.5,max(abs(q.x-.5),abs(q.y-.5))));
 }
 vec4 cone(vec3 pos,vec3 direction){
     vec4 sum=vec4(0);float d=1.5;
@@ -29,27 +36,56 @@ vec4 cone(vec3 pos,vec3 direction){
     }
     return sum;
 }
+uniform float TreeRange;
+bool nativeAt(vec2 p){
+    ivec2 chunk=ivec2(floor(p/16.));
+    vec2 center=vec2(chunk)*16.+8.;
+    float ready=texelFetch(Ready,chunk&63,0).r;
+    float radius=face==14 && ready>.9?min(Near,TreeRange):Near;
+    return distance(center,Origin.xz+Eye.xz)<=radius && ready>.1;
+}
+bool hidePatch(vec2 p){
+    if(face==7 || face==13 || face==14)return nativeAt(p);
+    if(face>=9 && face<=12){
+        const vec2 outward[4]=vec2[](vec2(0,-1),vec2(1,0),vec2(0,1),vec2(-1,0));
+        vec2 side=outward[face-9]*.125;
+        return nativeAt(p-side)||!nativeAt(p+side);
+    }
+    return false;
+}
 void main(){
     vec3 pos=local+Origin,view=normalize(Eye-local);float dist=length(local-Eye);
     float horizontal=length((local-Eye).xz);
-    if(dist>Range || (face==7 && horizontal<140.) || (Range>160. && face<7 && horizontal>=140.))discard;
+    if(horizontal>Range || hidePatch(pos.xz))discard;
+    if(face==13){
+        vec3 horizon=mix(tint.rgb,vec3(.76,.82,.84),smoothstep(.74*Range,Range,horizontal));
+        color=vec4(horizon*mix(vec3(.13,.17,.26),vec3(1.),Day),1.);
+        return;
+    }
     bool model=tile==255;vec3 coord=vec3(uv,tile);
     vec2 dx=dFdx(uv),dy=dFdy(uv);
     vec3 flatNormal=normalize(cross(dFdx(local),dFdy(local)));
-    if(face>0 && face<7 && tile!=7 && tile!=55 && tile!=9 && tile!=12){
-        uvec3 block=uvec3(ivec3(floor(pos-flatNormal*.03)));
-        uint h=block.x*1597334677u ^ block.y*3812015801u ^ block.z*2798796415u; h^=h>>16;
-        int variant=int(h%3u);
-        if(tile==0 && variant!=0)coord.z=57.+variant;
-        if(tile>=18 && tile<=20 && variant==1)coord.z=float(tile+42);
-        // Preserve vertical grain, grass edges and bedding on upright faces.
-        if((h&1u)!=0u){coord.x=-coord.x;dx.x=-dx.x;dy.x=-dy.x;}
-        if((face<=2 || tile==3 || tile==29 || tile==30 || tile==45) && (h&2u)!=0u){
-            coord.xy=coord.yx;dx=dx.yx;dy=dy.yx;
-        }
+    if(rotation!=0){
+        for(int turn=0;turn<rotation;turn++){coord.xy=vec2(-coord.y,coord.x);dx=vec2(-dx.y,dx.x);dy=vec2(-dy.y,dy.x);}
     }
     vec4 texel=model?vec4(1):textureGrad(Albedo,coord,dx,dy);
-    if(texel.a<.45)discard;
+    bool leaf=(tile==7 || tile==55);
+    if(texel.a<.45 && (!leaf || Cutout!=0))discard;
+    if(edges!=0u){
+        vec2 f=clamp(uv,0.,1.);
+        vec4 delta=vec4(f.x,1.-f.x,f.y,1.-f.y);
+        vec4 along=vec4(pos.x+pos.y+pos.z)-delta;
+        vec4 width=.15+.045*sin(along*18.)+.024*sin(along*39.);
+        vec4 weight=1.-smoothstep(vec4(0.),width,delta);
+        for(int i=0;i<4;i++){
+            uint layer=(edges>>(8*i))&255u;
+            if(layer!=0u && weight[i]>.001){
+                vec2 other=f;
+                if(i<2)other.x=1.-f.x;else other.y=1.-f.y;
+                texel.rgb=mix(texel.rgb,textureGrad(Albedo,vec3(other,float(layer-1u)),dFdx(uv),dFdy(uv)).rgb,weight[i]*.5);
+            }
+        }
+    }
     vec3 albedo=texel.rgb*tint.rgb;
     vec3 n=flatNormal;
     vec3 t=abs(n.y)>.8?vec3(1,0,0):normalize(cross(vec3(0,1,0),n));
@@ -65,18 +101,24 @@ void main(){
     float G=nv/(nv*(1.-k)+k)*nl/(nl*(1.-k)+k);
     vec3 F=mix(vec3(.04),albedo,metal);F+=(1.-F)*pow(1.-max(dot(h,view),0.),5.);
     float shadow=sunlight(local);
+    if(dist<22.){vec3 m=(MovingLight*vec4(local,1)).xyz*.5+.5;if(all(greaterThan(m,vec3(0)))&&all(lessThan(m,vec3(1))))shadow=min(shadow,texture(MovingMap,vec3(m.xy,m.z-.00008)));}
     vec3 lit=albedo*(vec3(.43,.48,.52)+vec3(.64,.58,.49)*nl*shadow*(1.-metal))+
              F*D*G/(4.*nv+.001)*shadow;
-    if(GI!=0 && !model && !water && dist<29.){
+    if(GI!=0 && !model && !water && !leaf && dist<29.){
         vec3 start=pos+n*.9;
         vec4 indirect=(cone(start,normalize(n+t*.6))+cone(start,normalize(n-t*.6))+cone(start,normalize(n+b*.6)))/3.;
         lit+=albedo*(indirect.rgb*.43-vec3(indirect.a*.16))*(1.-smoothstep(14.,29.,dist));
+    }
+    if(leaf){
+        float wrap=.36+.64*max(0.,dot(n,sun));
+        float through=max(0.,dot(-view,sun));
+        lit=albedo*(vec3(.57,.61,.54)+vec3(.58,.64,.37)*(wrap+.28*through)*(.24+.76*shadow));
     }
     if(water) {
         float fresnel=pow(1.-clamp(dot(view,normalize(vec3(n.x*.3,1.,n.z*.3))),0.,1.),3.);
         float ripple=sin(pos.x*.9+pos.z*1.8+Clock*1.3)*sin(pos.z*2.3-Clock);
         lit=mix(vec3(.18,.40,.39),vec3(.52,.68,.70),.18+.55*fresnel)
-            *(.88+.12*shadow)+.012*ripple;
+            *(.88+.12*shadow)*mix(vec3(1.),tint.rgb,.35)+.012*ripple;
     }
     if(tile==11){
         float band=texel.b-texel.r;
@@ -88,6 +130,6 @@ void main(){
         lit=mix(lit,vec3(1,.92,.59),0.37*smoothstep(.489,.5,edge));
     }
     // Fade the last visible band into the same horizon colour as the sky.
-    lit=mix(lit,vec3(.76,.82,.84),smoothstep(.74*Range,Range,dist));
-    color=vec4(lit,1.);
+    lit=mix(lit,vec3(.76,.82,.84),smoothstep(.74*Range,Range,horizontal));
+    color=vec4(lit*mix(vec3(.13,.17,.26),vec3(1.),Day),1.);
 }

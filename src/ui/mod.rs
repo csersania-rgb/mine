@@ -11,6 +11,7 @@ pub use widgets::{Ui, CREAM, GOLD, INK, MUTED, TILE};
 pub enum Page {
     Home,
     Create,
+    Inventory,
     Worlds,
     Settings,
     Loading,
@@ -35,6 +36,8 @@ pub enum Action {
 #[derive(Default)]
 pub struct Menu {
     pub delete: Option<(String, String)>,
+    pub selected: Option<usize>,
+    pub creative_tab: bool,
     pub tab: usize,
     pub binding: Option<usize>,
     pub name: String,
@@ -43,6 +46,8 @@ pub struct Menu {
     pub page: usize,
     pub dragging: bool,
     pub dragging_distance: bool,
+    pub dragging_lod: bool,
+    pub dragging_cap: bool,
     pub command: String,
 }
 
@@ -51,7 +56,7 @@ pub fn home(ui: &Ui, atlas: &Texture2D) -> Action {
     let x = 58.;
     ui.cube(x + 11., 35., 11., Block::Grass, atlas);
     ui.text("Главное меню", x + 36., 52., 17., CREAM);
-    ui.right("v0.12.2", ui.w - 42., 60., 15., INK);
+    ui.right("v0.12.4", ui.w - 42., 60., 15., INK);
     let y = (ui.h - 336.) * 0.48;
     ui.wordmark(x, y, 10.);
     ui.text("Воксельная песочница", x + 2., y + 113., 22., CREAM);
@@ -302,7 +307,7 @@ pub fn worlds(ui: &Ui, menu: &mut Menu, list: &[Entry]) -> Action {
 }
 
 pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
-    let (x, y) = ui.panel(586., 510., "Настройки");
+    let (x, y) = ui.panel(586., 555., "Настройки");
     for (i, title) in ["Графика", "Звук", "Управление", "Эффекты"]
         .iter()
         .enumerate()
@@ -338,41 +343,101 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
             if t != previous {
                 s.distance = (48. * (10000_f32 / 48.).powf(t as f32 / 1000.)).round() as i32;
             }
-            let limits = [30, 60, 90, 120, 144, 165, 240, 360, 0];
-            let caption = if s.fps_limit == 0 {
-                "Без лимита".into()
-            } else {
-                format!("{} FPS", s.fps_limit)
-            };
-            ui.text("Лимит кадров", x, y + 357., 18., CREAM);
-            if ui.small(x + 400., y + 335., 126., &caption, false) {
-                s.fps_limit = limits[(limits.iter().position(|v| *v == s.fps_limit).unwrap_or(2)
-                    + 1)
-                    % limits.len()];
+            ui.text("Дальность ближних деталей", x, y + 212., 16., CREAM);
+            ui.right(
+                &format!(
+                    "{} % · {} блоков",
+                    s.lod_percent,
+                    s.near_distance().min(s.distance)
+                ),
+                x + 526.,
+                y + 212.,
+                16.,
+                GOLD,
+            );
+            ui.slider(
+                x,
+                y + 232.,
+                526.,
+                &mut s.lod_percent,
+                (60, 150),
+                &mut menu.dragging_lod,
+            );
+            ui.text("Поле зрения", x, y + 266., 16., CREAM);
+            ui.right(&format!("{}°", s.fov), x + 526., y + 266., 16., GOLD);
+            ui.slider(x, y + 282., 526., &mut s.fov, (55, 95), &mut menu.dragging);
+            ui.text("Режим окна", x, y + 324., 16., CREAM);
+            for (i, label) in ["В окне", "Без рамки", "Полный экран"]
+                .into_iter()
+                .enumerate()
+            {
+                if ui.small(
+                    x + 149. + i as f32 * 126.,
+                    y + 302.,
+                    121.,
+                    label,
+                    i == if s.borderless {
+                        1
+                    } else if s.fullscreen {
+                        2
+                    } else {
+                        0
+                    },
+                ) {
+                    s.fullscreen = i == 2;
+                    s.borderless = i == 1;
+                    crate::set_window_mode(s);
+                }
             }
-            ui.text("Счётчик FPS", x, y + 402., 18., CREAM);
+            let mut cap = if s.fps_limit == 0 {
+                361
+            } else {
+                s.fps_limit as i32
+            };
+            ui.text("Лимит кадров", x, y + 361., 16., CREAM);
+            ui.right(
+                &if cap == 361 {
+                    "Без лимита".into()
+                } else {
+                    format!("{cap} FPS")
+                },
+                x + 526.,
+                y + 361.,
+                16.,
+                GOLD,
+            );
+            ui.slider(
+                x,
+                y + 380.,
+                526.,
+                &mut cap,
+                (30, 361),
+                &mut menu.dragging_cap,
+            );
+            s.fps_limit = if cap == 361 { 0 } else { cap as u32 };
+            ui.text("Счётчик FPS", x, y + 418., 16., CREAM);
             if ui.small(
                 x + 400.,
-                y + 379.,
+                y + 395.,
                 126.,
                 if s.show_fps { "Вкл" } else { "Выкл" },
                 s.show_fps,
             ) {
                 s.show_fps = !s.show_fps;
             }
-            ui.text("Поле зрения", x, y + 250., 18., CREAM);
-            ui.right(&format!("{}°", s.fov), x + 526., y + 250., 18., GOLD);
-            ui.slider(x, y + 276., 526., &mut s.fov, (55, 95), &mut menu.dragging);
-            ui.text("Полный экран", x, y + 312., 18., CREAM);
+            ui.text("Листва", x, y + 458., 17., CREAM);
             if ui.small(
-                x + 400.,
-                y + 290.,
-                126.,
-                if s.fullscreen { "Вкл" } else { "Выкл" },
-                s.fullscreen,
+                x + 185.,
+                y + 436.,
+                341.,
+                if s.detailed_leaves {
+                    "Детальная / прозрачная"
+                } else {
+                    "Быстрая / сплошная"
+                },
+                s.detailed_leaves,
             ) {
-                s.fullscreen = !s.fullscreen;
-                set_fullscreen(s.fullscreen);
+                s.detailed_leaves = !s.detailed_leaves;
             }
         }
         1 => {
@@ -541,7 +606,7 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
                 s.swap_mouse = !s.swap_mouse;
             }
             ui.text(
-                "1–9 — блок, PgUp / PgDn — набор, F5 — камера.",
+                "1–9 — хотбар, E — инвентарь, F5 — камера.",
                 x,
                 y + 401.,
                 15.,
@@ -549,7 +614,7 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
             );
         }
     }
-    if ui.button(x, y + 437., 526., "Сохранить и вернуться", true) {
+    if ui.button(x, y + 485., 526., "Сохранить и вернуться", true) {
         return Action::SaveSettings;
     }
     result
@@ -572,7 +637,7 @@ pub fn pause(ui: &Ui) -> Action {
     Action::None
 }
 
-pub fn hud(ui: &Ui, atlas: &Texture2D, slot: usize, show_help: bool, settings: &Settings) {
+pub fn hud(ui: &Ui, atlas: &Texture2D, slot: usize, slots: &[crate::game::inventory::Stack]) {
     let (cx, cy) = (ui.w / 2., ui.h / 2.);
     ui.rect(cx - 6., cy - 1.5, 12., 3., INK);
     ui.rect(cx - 1.5, cy - 6., 3., 12., INK);
@@ -580,7 +645,6 @@ pub fn hud(ui: &Ui, atlas: &Texture2D, slot: usize, show_help: bool, settings: &
     ui.rect(cx - 0.65, cy - 5., 1.3, 10., CREAM);
     let cell = 49.;
     let x = cx - cell * 4.5;
-    let page = slot / 9;
     let y = ui.h - 65.;
     ui.rect(
         x - 4.,
@@ -589,7 +653,7 @@ pub fn hud(ui: &Ui, atlas: &Texture2D, slot: usize, show_help: bool, settings: &
         56.,
         color_u8!(22, 32, 29, 209),
     );
-    for (i, b) in PALETTE.iter().skip(page * 9).take(9).enumerate() {
+    for (i, b) in slots.iter().take(9).enumerate() {
         let left = x + i as f32 * cell;
         ui.rect(
             left,
@@ -606,53 +670,136 @@ pub fn hud(ui: &Ui, atlas: &Texture2D, slot: usize, show_help: bool, settings: &
             ui.rect(left, y + 45., cell - 1., 3., GOLD);
         }
         ui.text(&(i + 1).to_string(), left + 4., y + 13., 11., MUTED);
-        ui.cube(left + cell / 2., y + 9., 14., *b, atlas);
-    }
-    ui.right(
-        &format!(
-            "PgUp / PgDn    {} / {}",
-            page + 1,
-            PALETTE.len().div_ceil(9)
-        ),
-        x + cell * 9.,
-        y - 8.,
-        12.,
-        CREAM,
-    );
-    let label = PALETTE[slot].name();
-    let tw = ui.width(label, 17.);
-    ui.rect(
-        cx - tw / 2. - 11.,
-        y - 35.,
-        tw + 22.,
-        24.,
-        color_u8!(23, 32, 30, 192),
-    );
-    ui.center(label, cx, y - 17., 17., CREAM);
-    if show_help {
-        let [f, b, l, r, j, s, _] = settings.keys.map(key_name);
-        let buttons = if settings.swap_mouse {
-            "ПКМ / ЛКМ"
-        } else {
-            "ЛКМ / ПКМ"
-        };
-        let rows = [
-            format!("{f} {l} {b} {r}   Ходьба"),
-            format!("{j}   Прыжок     {s}   Бег"),
-            format!("{buttons}   Ломать / ставить"),
-            "/   Команды     F5   Камера     Esc   Пауза     F1   Подсказки".into(),
-        ];
-        let w = rows.iter().map(|t| ui.width(t, 14.)).fold(0.0, f32::max) + 28.;
-        let offset = if settings.show_fps { 28. } else { 0. };
-        ui.rect(
-            ui.w - w - 18.,
-            18. + offset,
-            w,
-            99.,
-            color_u8!(23, 32, 30, 194),
-        );
-        for (i, t) in rows.iter().enumerate() {
-            ui.text(t, ui.w - w - 4., 40. + offset + i as f32 * 21., 14., CREAM);
+        if b.count > 0 {
+            ui.cube(left + cell / 2., y + 9., 14., b.block, atlas);
+            ui.right(&b.count.to_string(), left + 45., y + 44., 12., CREAM);
         }
+    }
+}
+
+pub fn inventory(
+    ui: &Ui,
+    atlas: &Texture2D,
+    menu: &mut Menu,
+    s: &mut crate::game::Session,
+) -> Action {
+    let (x, y) = ui.panel(640., 530., "Инвентарь");
+    if s.player.creative {
+        if ui.small(x + 280., y + 20., 135., "Рюкзак", !menu.creative_tab) {
+            menu.creative_tab = false;
+            menu.selected = None;
+        }
+        if ui.small(x + 420., y + 20., 156., "Все блоки", menu.creative_tab) {
+            menu.creative_tab = true;
+            menu.selected = None;
+        }
+    }
+    let cell = 48.;
+    let draw = |px: f32, py: f32, b: crate::game::inventory::Stack, selected: bool| {
+        ui.rect(px, py, 44., 44., if selected { GOLD } else { TILE });
+        if b.count > 0 {
+            ui.cube(px + 22., py + 5., 12., b.block, atlas);
+            ui.right(&b.count.to_string(), px + 42., py + 41., 12., CREAM);
+        }
+        ui.pressed(px, py, 44., 44.)
+    };
+    let mut hover_slot = None;
+    if menu.creative_tab && s.player.creative {
+        for (i, &block) in PALETTE.iter().enumerate() {
+            let left = x + (i % 12) as f32 * cell;
+            let top = y + 85. + (i / 12) as f32 * cell;
+            let stack = crate::game::inventory::Stack { block, count: 64 };
+            if draw(left, top, stack, false) {
+                s.progress.slots[s.slot] = stack;
+            }
+            if ui.hover(left, top, 44., 44.) {
+                ui.text(block.name(), x, y + 392., 17., GOLD);
+            }
+        }
+    } else {
+        ui.text("Броня", x, y + 87., 15., CREAM);
+        ui.text("Вторая рука", x + 258., y + 87., 15., CREAM);
+        // Project the same dressed character mesh used in the world into the portrait.
+        let avatar = crate::player::avatar::Avatar::new(&s.player, 0., 0., true);
+        let yaw = Quat::from_rotation_y(s.player.yaw + 0.36);
+        let mut triangles = Vec::new();
+        for m in [&avatar.head, &avatar.body, &avatar.legs] {
+            for t in m.indices.as_chunks::<3>().0 {
+                let a = &m.vertices[t[0] as usize];
+                let points = [t[0], t[1], t[2]]
+                    .map(|i| yaw * (m.vertices[i as usize].position - s.player.feet));
+                triangles.push((
+                    points.iter().map(|v| v.z).sum::<f32>(),
+                    points,
+                    Color::from_rgba(a.color[0], a.color[1], a.color[2], 255),
+                ));
+            }
+        }
+        triangles.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, p, c) in triangles {
+            let [a, b, d] = p.map(|v| vec2(x + 500. + v.x * 88., y + 221. - v.y * 88.) * ui.s);
+            draw_triangle(a, b, d, c);
+        }
+        for i in (9..41).chain(0..9) {
+            let (left, top) = match i {
+                0..=8 => (x + i as f32 * cell, y + 402.),
+                9..=35 => (
+                    x + ((i - 9) % 9) as f32 * cell,
+                    y + 222. + ((i - 9) / 9) as f32 * cell,
+                ),
+                36..=39 => (x + (i - 36) as f32 * cell, y + 98.),
+                _ => (x + 265., y + 98.),
+            };
+            if draw(left, top, s.progress.slots[i], menu.selected == Some(i))
+                && s.progress.slots[i].count > 0
+            {
+                menu.selected = Some(i);
+            }
+            if ui.hover(left, top, 44., 44.) {
+                hover_slot = Some(i);
+            }
+            if hover_slot == Some(i) && s.progress.slots[i].count > 0 {
+                ui.text(s.progress.slots[i].block.name(), x, y + 202., 15., GOLD);
+            }
+        }
+    }
+    if menu.creative_tab {
+        for i in 0..9 {
+            if draw(
+                x + i as f32 * cell,
+                y + 402.,
+                s.progress.slots[i],
+                s.slot == i,
+            ) {
+                s.slot = i;
+            }
+        }
+    }
+    if !menu.creative_tab {
+        if let Some(from) = menu.selected {
+            let (mx, my) = mouse_position();
+            let stack = s.progress.slots[from];
+            ui.cube(mx / ui.s + 9., my / ui.s - 8., 10., stack.block, atlas);
+            if is_mouse_button_released(MouseButton::Left) {
+                if let Some(to) = hover_slot {
+                    s.progress.transfer(from, to)
+                } else if !ui.hover(x - 32., y, 640., 530.) {
+                    s.toss(from, true)
+                }
+                menu.selected = None;
+            }
+        }
+        if let Some(i) = hover_slot.filter(|_| is_key_pressed(KeyCode::Q)) {
+            s.toss(
+                i,
+                is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl),
+            );
+            menu.selected = None;
+        }
+    }
+    if ui.button(x, y + 466., 575., "Вернуться в игру", true) {
+        Action::Go(Page::Play)
+    } else {
+        Action::None
     }
 }

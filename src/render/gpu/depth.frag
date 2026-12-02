@@ -1,9 +1,30 @@
 #version 430 core
+layout(binding=9) uniform sampler2D Ready;
 layout(binding=4) uniform sampler2DArray Albedo;
 in vec2 uv;flat in int tile;
 in vec3 local;flat in int face;
-uniform vec3 Eye; uniform float TerrainRange;
+uniform vec3 Eye,Origin; uniform float TerrainRange,Near;uniform int Cutout;
+uniform float TreeRange;
+bool nativeAt(vec2 p){
+    ivec2 chunk=ivec2(floor(p/16.));
+    vec2 center=vec2(chunk)*16.+8.;
+    float ready=texelFetch(Ready,chunk&63,0).r;
+    float radius=face==14 && ready>.9?min(Near,TreeRange):Near;
+    return distance(center,Origin.xz+Eye.xz)<=radius && ready>.1;
+}
+bool hidePatch(vec2 p){
+    if(face==7 || face==13 || face==14)return nativeAt(p);
+    if(face>=9 && face<=12){
+        const vec2 outward[4]=vec2[](vec2(0,-1),vec2(1,0),vec2(0,1),vec2(-1,0));
+        vec2 side=outward[face-9]*.125;
+        return nativeAt(p-side)||!nativeAt(p+side);
+    }
+    return false;
+}
 void main(){
- float distanceXZ=length((local-Eye).xz);
- if((face==7 && distanceXZ<140.) || (face<7 && TerrainRange>160. && distanceXZ>=140.))discard;
- if((tile==56||tile==55||tile==7)&&texture(Albedo,vec3(uv,tile)).a<0.45)discard;}
+ if(hidePatch(local.xz+Origin.xz))discard;
+ if(Cutout!=0 && (tile==7||tile==55)){
+    float alpha=texture(Albedo,vec3(uv,tile)).a;
+    if(alpha<.59)discard;
+ }
+ if((tile==56||(Cutout!=0&&(tile==55||tile==7)))&&texture(Albedo,vec3(uv,tile)).a<0.45)discard;}

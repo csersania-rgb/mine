@@ -60,9 +60,22 @@ pub enum Block {
     BirchLog,
     OakLeaves,
     TallGrass,
+    LogX,
+    LogZ,
+    BirchX,
+    BirchZ,
+    Snow,
+    Cobblestone,
+    RootHalf,
+    RootQuarter,
+    RootSixth,
+    KnotHalf,
+    KnotQuarter,
+    KnotSixth,
+    PackedSnow,
 }
 
-pub const PALETTE: [Block; 53] = [
+pub const PALETTE: [Block; 62] = [
     Block::Grass,
     Block::Dirt,
     Block::Stone,
@@ -116,9 +129,55 @@ pub const PALETTE: [Block; 53] = [
     Block::BirchLog,
     Block::OakLeaves,
     Block::TallGrass,
+    Block::Snow,
+    Block::PackedSnow,
+    Block::Cobblestone,
+    Block::RootHalf,
+    Block::RootQuarter,
+    Block::RootSixth,
+    Block::KnotHalf,
+    Block::KnotQuarter,
+    Block::KnotSixth,
 ];
 
 impl Block {
+    pub fn wood_detail(self) -> Option<(bool, f32)> {
+        use Block::*;
+        Some(match self {
+            RootHalf => (true, 0.5),
+            RootQuarter => (true, 0.25),
+            RootSixth => (true, 1. / 6.),
+            KnotHalf => (false, 0.5),
+            KnotQuarter => (false, 0.25),
+            KnotSixth => (false, 1. / 6.),
+            _ => return None,
+        })
+    }
+    pub fn full_cube(self) -> bool {
+        self.solid() && self.wood_detail().is_none()
+    }
+    pub fn inventory_block(self) -> Self {
+        match self {
+            Self::LogX | Self::LogZ => Self::Log,
+            Self::BirchX | Self::BirchZ => Self::BirchLog,
+            other => other,
+        }
+    }
+    pub fn branch(self, x: bool) -> Self {
+        match (self, x) {
+            (Self::BirchLog, true) => Self::BirchX,
+            (Self::BirchLog, false) => Self::BirchZ,
+            (_, true) => Self::LogX,
+            _ => Self::LogZ,
+        }
+    }
+    pub fn face_tile(self, n: macroquad::prelude::IVec3) -> usize {
+        match self {
+            Self::LogX | Self::BirchX => self.inventory_block().tile(n.x),
+            Self::LogZ | Self::BirchZ => self.inventory_block().tile(n.z),
+            _ => self.tile(n.y),
+        }
+    }
     pub fn solid(self) -> bool {
         !matches!(self, Self::Air | Self::TallGrass) && !self.liquid()
     }
@@ -128,6 +187,16 @@ impl Block {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::LogX | Self::LogZ | Self::BirchX | Self::BirchZ => self.inventory_block().name(),
+            Self::Snow => "Снег",
+            Self::PackedSnow => "Слежавшийся снег",
+            Self::Cobblestone => "Булыжник",
+            Self::RootHalf => "Толстый корень",
+            Self::RootQuarter => "Корень",
+            Self::RootSixth => "Тонкий корень",
+            Self::KnotHalf => "Толстый сучок",
+            Self::KnotQuarter => "Сучок",
+            Self::KnotSixth => "Тонкий сучок",
             Self::Air => "Воздух",
             Self::Grass => "Дёрн",
             Self::Dirt => "Земля",
@@ -189,6 +258,7 @@ impl Block {
 
     pub fn tile(self, normal_y: i32) -> usize {
         match self {
+            Self::LogX | Self::LogZ | Self::BirchX | Self::BirchZ => self.inventory_block().tile(0),
             Self::Grass if normal_y > 0 => 0,
             Self::Grass if normal_y == 0 => 1,
             Self::Grass | Self::Dirt => 2,
@@ -247,6 +317,15 @@ impl Block {
             Self::BirchLog => 54,
             Self::OakLeaves => 55,
             Self::TallGrass => 56,
+            Self::Snow => 60,
+            Self::PackedSnow => 62,
+            Self::Cobblestone => 61,
+            Self::RootHalf
+            | Self::RootQuarter
+            | Self::RootSixth
+            | Self::KnotHalf
+            | Self::KnotQuarter
+            | Self::KnotSixth => 5,
             Self::Air => 0,
         }
     }

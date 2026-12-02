@@ -70,6 +70,10 @@ impl Renderer {
                     uniform("Resolution", UniformType::Float2),
                     uniform("Forward", UniformType::Float3),
                     uniform("Lens", UniformType::Float1),
+                    uniform("Solar", UniformType::Float3),
+                    uniform("EyeY", UniformType::Float1),
+                    uniform("Horizon", UniformType::Float1),
+                    uniform("EyeXZ", UniformType::Float2),
                     uniform("Clock", UniformType::Float1),
                 ],
                 vec![],
@@ -79,6 +83,8 @@ impl Renderer {
                 include_str!("terrain.vert"),
                 include_str!("terrain.frag"),
                 vec![
+                    uniform("Cutout", UniformType::Float1),
+                    uniform("Day", UniformType::Float1),
                     uniform("LightMatrix", UniformType::Mat4),
                     uniform("Origin", UniformType::Float3),
                     uniform("Eye", UniformType::Float3),
@@ -125,7 +131,7 @@ impl Renderer {
         let origin = eye.floor();
         let local_eye = eye - origin;
         let focus = (local_eye + forward * 8.).round();
-        let sun = vec3(-0.48, 0.82, -0.56).normalize();
+        let sun = light_direction(world.time);
         let light = Camera3D {
             position: focus + sun * 220.,
             target: focus,
@@ -144,6 +150,7 @@ impl Renderer {
         gl_use_material(&self.caster);
         terrain.draw(eye, origin, light.matrix(), distance.min(260.));
         if let Some(a) = avatar {
+            draw_mesh(&a.items);
             draw_mesh(&a.legs);
             draw_mesh(&a.body);
             draw_mesh(&a.head);
@@ -155,6 +162,10 @@ impl Renderer {
             "Resolution",
             vec2(screen_width(), screen_height()) * screen_dpi_scale(),
         );
+        self.sky.set_uniform("Solar", solar_direction(world.time));
+        self.sky.set_uniform("EyeY", eye.y);
+        self.sky.set_uniform("Horizon", distance);
+        self.sky.set_uniform("EyeXZ", eye.xz());
         self.sky.set_uniform("Forward", forward);
         self.sky.set_uniform("Lens", (fov.to_radians() * 0.5).tan());
         self.sky.set_uniform("Clock", get_time() as f32);
@@ -171,6 +182,13 @@ impl Renderer {
             ..Default::default()
         };
         set_camera(&camera);
+        self.terrain
+            .set_uniform("Cutout", if world.detailed_leaves { 1.0f32 } else { 0. });
+        self.terrain.set_uniform(
+            "Day",
+            ((world.time as f32 / 24000. * std::f32::consts::TAU).sin() * 2.4 + 0.288)
+                .clamp(0., 1.),
+        );
         self.terrain.set_uniform("Origin", origin);
         self.terrain.set_uniform("LightMatrix", light.matrix());
         self.terrain
@@ -198,9 +216,10 @@ impl Renderer {
         }
         terrain.draw(eye, origin, camera.matrix(), distance);
         if let Some(a) = avatar {
+            draw_mesh(&a.items);
             draw_mesh(&a.legs);
+            draw_mesh(&a.body);
             if a.show_head {
-                draw_mesh(&a.body);
                 draw_mesh(&a.head);
             }
         }
@@ -213,5 +232,18 @@ impl Renderer {
             );
         }
         set_default_camera();
+    }
+}
+
+pub fn solar_direction(time: u16) -> Vec3 {
+    let phase = time as f32 * std::f32::consts::TAU / 24000.;
+    vec3(phase.cos(), phase.sin() * 0.86, -phase.sin() * 0.51).normalize()
+}
+pub fn light_direction(time: u16) -> Vec3 {
+    let solar = solar_direction(time);
+    if solar.y >= 0. {
+        solar
+    } else {
+        -solar
     }
 }

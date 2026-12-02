@@ -16,6 +16,10 @@ struct Descriptor {
 }
 pub struct Batch {
     pub vertices: Buffer,
+    indices: Buffer,
+    indexed_quads: usize,
+    staging: Buffer,
+    pub ready: Texture,
     descriptions: Buffer,
     commands: Buffer,
     locations: HashMap<u64, (usize, usize)>,
@@ -30,6 +34,10 @@ impl Batch {
     pub unsafe fn new() -> Self {
         Self {
             vertices: Buffer::new(),
+            indices: Buffer::new(),
+            indexed_quads: 0,
+            staging: Buffer::new(),
+            ready: Texture::image(64, 64, gl::R8, gl::RED, None),
             descriptions: Buffer::new(),
             commands: Buffer::new(),
             locations: HashMap::new(),
@@ -41,12 +49,46 @@ impl Batch {
             quads: 0,
         }
     }
-    pub unsafe fn sync(&mut self, t: &Terrain) {
+    pub unsafe fn prepare_indices(&mut self, vertices: usize) {
+        let quads = vertices.div_ceil(4);
+        gl::BindBuffer(gl::ELEMENT_ARRAY_BUFFER, self.indices.0);
+        if quads <= self.indexed_quads {
+            return;
+        }
+        self.indexed_quads = quads.next_power_of_two();
+        let indices: Vec<u32> = (0..self.indexed_quads as u32)
+            .flat_map(|q| [0, 2, 1, 0, 3, 2].map(|i| q * 4 + i))
+            .collect();
+        gl::BufferData(
+            gl::ELEMENT_ARRAY_BUFFER,
+            std::mem::size_of_val(indices.as_slice()) as _,
+            indices.as_ptr().cast(),
+            gl::STATIC_DRAW,
+        );
+    }
+    pub unsafe fn sync(&mut self, t: &Terrain, eye: Vec3) {
         let rev = (t.revision, t.horizon.revision);
         if self.revision == rev {
             return;
         }
         self.revision = rev;
+        let mut ready = [0u8; 64 * 64];
+        for (k, mesh) in &t.meshes {
+            ready[(k.x.rem_euclid(64) + k.y.rem_euclid(64) * 64) as usize] =
+                if mesh.generated_trees { 255 } else { 127 };
+        }
+        self.ready.bind(9, gl::TEXTURE_2D);
+        gl::TexSubImage2D(
+            gl::TEXTURE_2D,
+            0,
+            0,
+            0,
+            64,
+            64,
+            gl::RED,
+            gl::UNSIGNED_BYTE,
+            ready.as_ptr().cast(),
+        );
         let meshes = || {
             t.meshes
                 .values()
@@ -119,29 +161,58 @@ impl Batch {
                     pos
                 };
                 self.locations.insert(m.serial, (offset, len));
-                gl::BufferSubData(
-                    gl::SHADER_STORAGE_BUFFER,
-                    (offset * size_of::<Vertex>()) as _,
-                    std::mem::size_of_val(m.packed.as_slice()) as _,
+                // Stage writes so the driver can order the copy after in-flight draws.
+                // Updating the arena directly may serialize rendering with chunk uploads.
+                let bytes = std::mem::size_of_val(m.packed.as_slice()) as isize;
+                gl::BindBuffer(gl::COPY_READ_BUFFER, self.staging.0);
+                gl::BufferData(
+                    gl::COPY_READ_BUFFER,
+                    bytes,
                     m.packed.as_ptr().cast(),
+                    gl::STREAM_DRAW,
+                );
+                gl::CopyBufferSubData(
+                    gl::COPY_READ_BUFFER,
+                    gl::SHADER_STORAGE_BUFFER,
+                    0,
+                    (offset * size_of::<Vertex>()) as isize,
+                    bytes,
                 );
                 offset
             };
             descriptors.push(Descriptor {
                 bounds: m.bounds,
-                vertical: [m.low, m.high, 0., 0.],
+                vertical: [
+                    m.low,
+                    m.high,
+                    (m.ground / 4 * 6) as f32,
+                    f32::from(m.generated_trees),
+                ],
                 draw: [
                     (m.packed.len() / 4 * 6) as u32,
                     1,
-                    (start / 4 * 6) as u32,
-                    0,
+                    start as u32,
+                    (m.outer / 4 * 6) as u32,
                 ],
             });
         }
         self.quads = live / 4;
         self.count = descriptors.len() as i32;
+        descriptors.sort_by_key(|d| {
+            let mid = vec2(
+                d.bounds[0] + d.bounds[2] * 0.5,
+                d.bounds[1] + d.bounds[2] * 0.5,
+            );
+            mid.distance_squared(eye.xz()) as u32
+        });
+        let max_vertices = descriptors
+            .iter()
+            .map(|d| d.draw[0] as usize / 6 * 4)
+            .max()
+            .unwrap_or(0);
+        self.prepare_indices(max_vertices);
         self.descriptions.data(&descriptors);
-        self.commands.data(&vec![[0u32; 4]; self.count as usize]);
+        self.commands.data(&vec![[0u32; 5]; self.count as usize]);
     }
     pub unsafe fn draw(
         &self,
@@ -175,6 +246,6 @@ impl Batch {
         shader.v3(c"Origin", origin);
         self.vertices.bind(0);
         gl::BindBuffer(gl::DRAW_INDIRECT_BUFFER, self.commands.0);
-        gl::MultiDrawArraysIndirect(gl::TRIANGLES, ptr::null(), self.count, 0);
+        gl::MultiDrawElementsIndirect(gl::TRIANGLES, gl::UNSIGNED_INT, ptr::null(), self.count, 0);
     }
 }

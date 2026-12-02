@@ -1,5 +1,6 @@
+pub mod inventory;
 use crate::{
-    blocks::{Block, PALETTE},
+    blocks::Block,
     player::{Motion, Player},
     render::mesh::Terrain,
     settings::Settings,
@@ -31,7 +32,12 @@ pub fn edit_target(world: &mut World, player: &Player, hit: Hit, block: Block) -
         }
         face
     };
-    world.edit(p, block).then_some(p)
+    let oriented = if matches!(block, Block::Log | Block::BirchLog) && hit.normal.y == 0 {
+        block.branch(hit.normal.x != 0)
+    } else {
+        block
+    };
+    world.edit(p, oriented).then_some(p)
 }
 
 pub struct Session {
@@ -42,7 +48,10 @@ pub struct Session {
     pub name: String,
     pub seed: u32,
     pub slot: usize,
-    pub help: bool,
+    pub progress: inventory::Progress,
+    pub swing: f32,
+    clock_fraction: f32,
+    last_jump: f64,
     pub third_person: bool,
     pub stride: f32,
     pub pace: f32,
@@ -50,11 +59,12 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn open(id: String, save: Save) -> Self {
+    pub fn open(id: String, mut save: Save) -> Self {
         let landscape = match save.version {
             1 => Landscape::Classic,
             2 => Landscape::Watershed,
             3 => Landscape::Continent,
+            4 => Landscape::Mainland,
             _ => unreachable!("validated save version"),
         };
         let mut world = World::new(landscape, save.seed, save.edits);
@@ -68,9 +78,14 @@ impl Session {
                 world.load_neighbours(pos.as_ivec2() / CHUNK);
             }
         }
+        save.progress.normalize();
+        world.facing = std::sync::Arc::new(std::mem::take(&mut save.progress.facing));
+        world.time = save.progress.time;
         let terrain = Terrain::new(&world);
         let mut player = Player::spawn(&world, save.pose);
         player.creative = save.creative;
+        player.flying = save.progress.flight.unwrap_or(save.creative);
+        player.speed = save.progress.speed.clamp(0.1, 8.);
         Self {
             world,
             terrain,
@@ -78,8 +93,11 @@ impl Session {
             id,
             name: save.name,
             seed: save.seed,
-            slot: save.slot.min(PALETTE.len() - 1),
-            help: true,
+            slot: save.slot % 9,
+            progress: save.progress,
+            swing: 0.,
+            clock_fraction: 0.,
+            last_jump: -10.,
             third_person: false,
             stride: 0.,
             pace: 0.,
@@ -94,6 +112,7 @@ impl Session {
                     Landscape::Classic => 1,
                     Landscape::Watershed => 2,
                     Landscape::Continent => 3,
+                    Landscape::Mainland => 4,
                 },
                 name: self.name.clone(),
                 seed: self.seed,
@@ -101,8 +120,81 @@ impl Session {
                 pose: Some(self.player.pose()),
                 slot: self.slot,
                 creative: self.player.creative,
+                progress: inventory::Progress {
+                    facing: (*self.world.facing).clone(),
+                    flight: Some(self.player.flying),
+                    time: self.world.time,
+                    speed: self.player.speed,
+                    ..self.progress.clone()
+                },
             },
         )
+    }
+    pub fn command(&mut self, line: &str) -> String {
+        let cmd: Vec<_> = line.split_whitespace().collect();
+        match cmd.as_slice() {
+            ["/cm"] => self.player.command("/cm").into(),
+            ["/help"] => {
+                "/cm   /tp x y z   /time set day|night|0–23999   /clear   /speed 0.1–8".into()
+            }
+            ["/clear"] => {
+                self.progress.slots.fill(Default::default());
+                "Инвентарь очищен".into()
+            }
+            ["/speed", n] => match n.parse::<f32>() {
+                Ok(v) if (0.1..=8.).contains(&v) => {
+                    self.player.speed = v;
+                    format!("Скорость ×{v}")
+                }
+                _ => "Скорость от 0.1 до 8".into(),
+            },
+            ["/time", "set", t] => {
+                let time = match *t {
+                    "day" => Some(6000),
+                    "night" => Some(18000),
+                    s => s.parse::<u16>().ok().filter(|n| *n < 24000),
+                };
+                if let Some(n) = time {
+                    self.world.time = n;
+                    self.clock_fraction = 0.;
+                    format!("Время {n}")
+                } else {
+                    "Введите day, night или 0–23999".into()
+                }
+            }
+            ["/tp", x, y, z] => {
+                if let (Ok(x), Ok(y), Ok(z)) = (x.parse(), y.parse(), z.parse()) {
+                    let p = vec3(x, y, z);
+                    if p.is_finite() && self.world.in_bounds(p.floor().as_ivec3()) {
+                        self.world.load_neighbours(p.xz().as_ivec2() / CHUNK);
+                        if self.player.teleport(&self.world, p) {
+                            return "Телепортация выполнена".into();
+                        }
+                    }
+                }
+                "Недоступные координаты или занятое место".into()
+            }
+            _ => "Неизвестная команда или аргументы. /help".into(),
+        }
+    }
+    pub fn advance_time(&mut self, elapsed: f32) {
+        self.clock_fraction += elapsed.clamp(0., 1.) * 20.;
+        let ticks = self.clock_fraction as u16;
+        self.clock_fraction -= ticks as f32;
+        self.world.time = (self.world.time + ticks) % 24000;
+    }
+    pub fn toss(&mut self, slot: usize, stack: bool) {
+        let eye = self.player.eye();
+        let dir = self.player.direction();
+        let mut pos = eye;
+        for n in 1..=8 {
+            let next = eye + dir * n as f32 * 0.23;
+            if self.world.obstructs(next.floor().as_ivec3()) {
+                break;
+            }
+            pos = next;
+        }
+        self.progress.toss(slot, stack, pos);
     }
     pub fn resume(&mut self) {
         clear_input_queue();
@@ -168,13 +260,32 @@ impl Session {
             crouch: active(crouch),
             jump: active(jump),
         };
+        if self.player.creative && is_key_pressed(jump) {
+            let now = get_time();
+            if now - self.last_jump < 0.32 {
+                self.player.toggle_flight();
+                self.last_jump = -10.;
+            } else {
+                self.last_jump = now;
+            }
+        }
+        self.advance_time(get_frame_time());
+        if is_key_pressed(KeyCode::Q) {
+            self.toss(
+                self.slot,
+                is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl),
+            );
+        }
+        self.progress
+            .tick(&self.world, self.player.feet, get_frame_time());
+        self.swing = (self.swing - get_frame_time() * 4.).max(0.);
         let previous = self.player.feet;
         if self.player.update(&self.world, &motion, get_frame_time()) {
             sounds.play(&sounds.step, s.volume, 0.42);
         }
         let traveled = (self.player.feet - previous).xz().length();
         self.stride += traveled * 3.4;
-        let pace = if self.player.creative {
+        let pace = if self.player.flying {
             0.
         } else {
             (traveled / get_frame_time().max(0.001) / 4.25).min(1.)
@@ -182,17 +293,6 @@ impl Session {
         self.pace += (pace - self.pace) * (get_frame_time() * 13.).min(1.);
         if is_key_pressed(KeyCode::F5) {
             self.third_person = !self.third_person;
-        }
-        let pages = PALETTE.len().div_ceil(9);
-        let page = self.slot / 9;
-        if is_key_pressed(KeyCode::PageDown) {
-            self.slot = (page + 1) % pages * 9;
-        }
-        if is_key_pressed(KeyCode::PageUp) {
-            self.slot = (page + pages - 1) % pages * 9;
-        }
-        if is_key_pressed(KeyCode::F1) {
-            self.help = !self.help;
         }
         for (i, key) in [
             KeyCode::Key1,
@@ -209,13 +309,12 @@ impl Session {
         .enumerate()
         {
             if is_key_pressed(*key) {
-                self.slot = (self.slot / 9 * 9 + i).min(PALETTE.len() - 1);
+                self.slot = i;
             }
         }
         let wheel = mouse_wheel().1;
         if wheel != 0. {
-            self.slot = (self.slot as i32 - wheel.signum() as i32).rem_euclid(PALETTE.len() as i32)
-                as usize;
+            self.slot = (self.slot as i32 - wheel.signum() as i32).rem_euclid(9) as usize;
         }
         if entered {
             return;
@@ -229,12 +328,25 @@ impl Session {
             let edit = if is_mouse_button_pressed(remove) {
                 Some((Block::Air, &sounds.mine))
             } else if is_mouse_button_pressed(place) {
-                Some((PALETTE[self.slot], &sounds.place))
+                (self.progress.slots[self.slot].count > 0)
+                    .then_some((self.progress.slots[self.slot].block, &sounds.place))
             } else {
                 None
             };
             if let Some((block, sound)) = edit {
+                let original = self.world.get(hit.cell);
                 if let Some(p) = edit_target(&mut self.world, &self.player, hit, block) {
+                    self.swing = 1.;
+                    if block == Block::Air {
+                        if !self.player.creative {
+                            self.progress.drop_block(original.inventory_block(), p);
+                        }
+                    } else {
+                        self.world.set_facing(p, self.player.yaw);
+                        if !self.player.creative {
+                            self.progress.slots[self.slot].take();
+                        }
+                    }
                     self.terrain.rebuild(&self.world, p, atlas);
                     sounds.play(sound, s.volume, 0.88);
                 }

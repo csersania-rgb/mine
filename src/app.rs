@@ -45,8 +45,8 @@ impl App {
             ));
             Settings::default()
         });
-        if settings.fullscreen {
-            set_fullscreen(true);
+        if settings.fullscreen || settings.borderless {
+            crate::set_window_mode(&settings);
         }
         let renderer = Renderer::new();
         if settings.upscale == crate::settings::Upscale::Dlss
@@ -54,7 +54,7 @@ impl App {
         {
             settings.upscale = crate::settings::Upscale::Native;
         }
-        let panorama_world = World::new(Landscape::Continent, 41729, Default::default());
+        let panorama_world = World::new(Landscape::Mainland, 41729, Default::default());
         Self {
             panorama: Terrain::new(&panorama_world),
             panorama_world,
@@ -100,7 +100,18 @@ impl App {
                 self.menu.dragging = false;
                 self.menu.dragging_distance = false;
             }
+            Page::Inventory | Page::Command => {
+                set_cursor_grab(false);
+                show_mouse(true);
+                self.menu.selected = None;
+                self.menu.creative_tab = false;
+            }
             Page::Play => {
+                #[cfg(windows)]
+                if !crate::windows_input::foreground() {
+                    self.pause();
+                    return Ok(());
+                }
                 if let Some(session) = &mut self.session {
                     session.resume();
                 }
@@ -123,7 +134,7 @@ impl App {
                     });
                 let name = self.menu.name.trim();
                 let save = Save {
-                    version: 3,
+                    version: 4,
                     name: if name.is_empty() {
                         "Новый мир"
                     } else {
@@ -135,6 +146,7 @@ impl App {
                     pose: None,
                     slot: 0,
                     creative: false,
+                    progress: Default::default(),
                 };
                 let session = Session::open(now.to_string(), save);
                 session.save(&self.store)?;
@@ -154,10 +166,14 @@ impl App {
             }
             Action::RunCommand => {
                 if let Some(session) = &mut self.session {
-                    let message = session.player.command(&self.menu.command);
-                    self.notice = Some((message.into(), get_time() + 3.));
+                    let message = session.command(&self.menu.command);
+                    self.notice = Some((message, get_time() + 3.));
                 }
-                self.enter(Page::Play)?;
+                self.enter(if self.menu.command.starts_with("/tp ") {
+                    Page::Loading
+                } else {
+                    Page::Play
+                })?;
             }
             Action::SaveSettings => {
                 self.store.save_settings(&self.settings)?;
@@ -209,6 +225,15 @@ impl App {
         if is_key_pressed(KeyCode::F3) && self.page != Page::Command {
             self.debug = !self.debug;
         }
+        #[cfg(windows)]
+        let left_window = crate::windows_input::take_deactivation();
+        #[cfg(not(windows))]
+        let left_window = false;
+        if self.page == Page::Play
+            && (left_window || (self.settings.borderless && is_key_pressed(KeyCode::LeftAlt)))
+        {
+            self.pause();
+        }
         let escape = is_key_pressed(KeyCode::Escape);
         let mut shortcut = None;
         if is_quit_requested() {
@@ -219,7 +244,7 @@ impl App {
                     self.pause();
                     shortcut = Some(Action::None);
                 }
-                Page::Command => shortcut = Some(Action::Go(Page::Play)),
+                Page::Inventory | Page::Command => shortcut = Some(Action::Go(Page::Play)),
                 Page::Pause => shortcut = Some(Action::Go(Page::Play)),
                 Page::Create | Page::Worlds => shortcut = Some(Action::Go(Page::Home)),
                 Page::Settings if self.menu.binding.is_some() => {
@@ -230,6 +255,13 @@ impl App {
             }
         }
 
+        if is_key_pressed(KeyCode::E) {
+            if self.page == Page::Inventory {
+                shortcut = Some(Action::Go(Page::Play));
+            } else if self.page == Page::Play {
+                shortcut = Some(Action::Go(Page::Inventory));
+            }
+        }
         if self.page == Page::Play
             && shortcut.is_none()
             && ui::command_shortcut(&mut self.menu.command)
@@ -237,6 +269,9 @@ impl App {
             shortcut = Some(Action::Go(Page::Command));
         }
         if let Some(session) = &mut self.session {
+            session
+                .terrain
+                .configure(&mut session.world, &self.settings);
             if self.page == Page::Play && shortcut.is_none() {
                 session.update(&self.settings, &self.sounds, &self.atlas);
             }
@@ -255,11 +290,19 @@ impl App {
                 None
             };
             let (eye, forward) = session.camera();
-            let avatar = Avatar::new(
+            let mut avatar = Avatar::new(
                 player,
                 session.stride,
                 session.pace,
                 session.third_person && eye.distance(player.eye()) > 0.55,
+            );
+            avatar.interact(player, session.swing);
+            avatar.world_items(
+                &session.progress.drops,
+                &self.atlas,
+                eye,
+                hit.filter(|h| session.world.get(h.cell) == crate::blocks::Block::TallGrass)
+                    .map(|h| h.cell),
             );
             if self.page != Page::Loading {
                 self.renderer.scene(
@@ -283,6 +326,8 @@ impl App {
             let look = start + basis * vec2(18.0, -24.0);
             let eye = vec3(view.x, 39.0, view.y);
             let forward = (vec3(look.x, 18.0, look.y) - eye).normalize();
+            self.panorama
+                .configure(&mut self.panorama_world, &self.settings);
             self.panorama.stream(
                 &mut self.panorama_world,
                 eye,
@@ -321,6 +366,12 @@ impl App {
                     Action::None
                 }
             }
+            Page::Inventory => ui::inventory(
+                &ui,
+                &self.atlas,
+                &mut self.menu,
+                self.session.as_mut().unwrap(),
+            ),
             Page::Home => ui::home(&ui, &self.atlas),
             Page::Create => ui::create(&ui, &mut self.menu),
             Page::Worlds => ui::worlds(&ui, &mut self.menu, &self.worlds),
@@ -329,33 +380,12 @@ impl App {
             Page::Command => ui::command_line(&ui, &mut self.menu.command),
             Page::Play => {
                 let s = self.session.as_ref().unwrap();
-                ui::hud(
-                    &ui,
-                    &self.atlas,
-                    s.slot,
-                    s.help && !self.debug,
-                    &self.settings,
-                );
-                if s.help {
-                    if s.player.creative {
-                        let hint = format!(
-                            "Полёт   {} ↑   {} ↓",
-                            crate::settings::key_name(self.settings.keys[4]),
-                            crate::settings::key_name(self.settings.keys[6])
-                        );
-                        ui.rect(18., 116., ui.width(&hint, 14.) + 24., 25., ui::INK);
-                        ui.text(&hint, 30., 134., 14., ui::GOLD);
-                    }
-                    let p = s.player.feet.floor().as_ivec3();
-                    let biome = s.world.biome(p.xz()).map_or("Остров", |b| b.name());
-                    let info = format!("{}    {} / {} / {}", biome, p.x, p.y, p.z);
-                    ui.rect(18., 57., ui.width(&info, 14.) + 24., 25., ui::INK);
-                    ui.text(&info, 30., 75., 14., ui::CREAM);
-                    if let Some(hit) = s.target() {
-                        let name = s.world.get(hit.cell).name();
-                        ui.rect(18., 86., ui.width(name, 14.) + 24., 25., ui::INK);
-                        ui.text(name, 30., 104., 14., ui::GOLD);
-                    }
+                ui::hud(&ui, &self.atlas, s.slot, &s.progress.slots);
+                if let Some(hit) = s.target() {
+                    let name = s.world.get(hit.cell).name();
+                    let w = ui.width(name, 16.) + 24.;
+                    ui.rect((ui.w - w) / 2., 12., w, 28., ui::INK);
+                    ui.center(name, ui.w / 2., 32., 16., ui::CREAM);
                 }
                 Action::None
             }
@@ -368,6 +398,16 @@ impl App {
                 get_frame_time() * 1000.
             )];
             if self.debug {
+                if let Some(s) = &self.session {
+                    let p = s.player.feet.floor().as_ivec3();
+                    rows.push(format!(
+                        "{}   X {}   Y {}   Z {}",
+                        s.world.biome(p.xz()).map_or("Остров", |b| b.name()),
+                        p.x,
+                        p.y,
+                        p.z
+                    ));
+                }
                 rows.extend(terrain.diagnostics());
                 rows.extend(self.renderer.diagnostics());
                 rows.push(format!(

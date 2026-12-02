@@ -6,11 +6,17 @@ use super::{
 use crate::blocks::Block;
 use macroquad::prelude::*;
 
-pub(super) fn anchor(seed: u32, gx: i32, gz: i32, start: IVec2) -> Option<(IVec3, i32, bool, u32)> {
+pub(super) fn anchor(
+    seed: u32,
+    gx: i32,
+    gz: i32,
+    start: IVec2,
+    mainland: bool,
+) -> Option<(IVec3, i32, bool, u32)> {
     let r = hash(seed ^ 123, gx, gz);
     let x = gx * 8 + (r % 7) as i32;
     let z = gz * 8 + ((r >> 4) % 7) as i32;
-    let c = Column::at(seed, x, z);
+    let c = Column::at(seed, x, z, mainland);
     let density = match c.biome {
         Biome::Woodland => 85,
         Biome::Taiga => 70,
@@ -36,11 +42,11 @@ pub(super) fn anchor(seed: u32, gx: i32, gz: i32, start: IVec2) -> Option<(IVec3
 }
 
 // Tree anchors are replayed in neighbours so entire branches survive streaming.
-pub(super) fn populate(region: &mut Region, origin: IVec2, seed: u32) {
+pub(super) fn populate(region: &mut Region, origin: IVec2, seed: u32, mainland: bool) {
     let start = regions::start(seed);
     for gz in (origin.y - 13).div_euclid(8)..=(origin.y + CHUNK + 6) / 8 {
         for gx in (origin.x - 13).div_euclid(8)..=(origin.x + CHUNK + 6) / 8 {
-            let Some((feet, h, pine, r)) = anchor(seed, gx, gz, start) else {
+            let Some((feet, h, pine, r)) = anchor(seed, gx, gz, start, mainland) else {
                 continue;
             };
             let bark = if !pine && !r.is_multiple_of(3) {
@@ -63,11 +69,33 @@ pub(super) fn populate(region: &mut Region, origin: IVec2, seed: u32) {
                     region.objects.insert(p, b);
                 }
             };
-            for y in 0..h {
+            for (i, dir) in [IVec3::X, IVec3::NEG_Z, IVec3::NEG_X, IVec3::Z]
+                .into_iter()
+                .enumerate()
+            {
+                let root = feet + dir;
+                let col = Column::at(seed, root.x, root.z, mainland);
+                if col.bed == col.level && (col.bed + 1 - root.y).abs() <= 1 {
+                    place(
+                        ivec3(root.x, col.bed + 1, root.z),
+                        [Block::RootHalf, Block::RootQuarter, Block::RootSixth]
+                            [((r >> (2 * i)) % 3) as usize],
+                    );
+                }
+                if ((r >> i) & 3) == 0 {
+                    place(
+                        feet + dir + IVec3::Y * (3 + i as i32),
+                        [Block::KnotHalf, Block::KnotQuarter, Block::KnotSixth]
+                            [((r >> (4 + i)) % 3) as usize],
+                    );
+                }
+            }
+            for y in 0..(if pine { h - 2 } else { h }) {
                 place(feet + IVec3::Y * y, bark);
             }
             if pine {
                 // Successive whorls shorten towards the leader. A bare lower trunk lets light through.
+                place(feet + IVec3::Y * (h + 1), Block::Leaves);
                 for y in 3..=h {
                     let scale = (h - y) as f32 / (h - 3) as f32;
                     let radius = 0.65 + scale * if (y - 3) % 3 == 0 { 3.45 } else { 2.35 };
@@ -101,7 +129,11 @@ pub(super) fn populate(region: &mut Region, origin: IVec2, seed: u32) {
                             feet + vec3(tip.x as f32 * t, base as f32 + 3. * t, tip.z as f32 * t)
                                 .round()
                                 .as_ivec3(),
-                            bark,
+                            if reach > 0. {
+                                bark.branch(tip.x.abs() > tip.z.abs())
+                            } else {
+                                bark
+                            },
                         );
                     }
                     for dy in -2..=3 {

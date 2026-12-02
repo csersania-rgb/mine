@@ -1,4 +1,4 @@
-//! Vertices are five 32-bit words shared by solid terrain, clipmaps and the avatar.
+//! Vertices are six 32-bit words shared by solid terrain, clipmaps and the avatar.
 use macroquad::prelude::*;
 use std::{
     collections::BTreeMap,
@@ -10,7 +10,7 @@ pub fn serial() -> u64 {
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Vertex(pub [u32; 5]);
+pub struct Vertex(pub [u32; 6]);
 impl Vertex {
     pub fn new(p: Vec3, tile: u8, face: u8, uv: Vec2, tint: [u8; 4]) -> Self {
         let y = ((p.y + 640.) * 16.).round().clamp(0., 65535.) as u32;
@@ -21,6 +21,7 @@ impl Vertex {
             y | ((tile as u32) << 16) | ((face as u32) << 24),
             uv.x | (uv.y << 16),
             u32::from_le_bytes(tint),
+            0,
         ])
     }
 }
@@ -41,12 +42,18 @@ pub fn terrain(meshes: &[Mesh]) -> Vec<Vertex> {
         let axis = q[0].normal.x as u8;
         let atlas = (q[0].uv * 8.).floor();
         let tile = (atlas.y * 8. + atlas.x) as u8;
-        if axis != 0 && !matches!(tile, 9 | 12) && q.iter().all(|v| v.color == q[0].color) {
+        let flags = q[0].normal.y as u8;
+        let edges = q[0].normal.z.to_bits();
+        if edges == 0
+            && axis != 0
+            && !matches!(tile, 9 | 12)
+            && q.iter().all(|v| v.color == q[0].color)
+        {
             let u = (q[1].position - q[0].position).round();
             let v = (q[3].position - q[0].position).round();
             let p = q[0].position;
             let plane = Plane {
-                axis,
+                axis: axis | flags,
                 tile,
                 shade: u32::from_le_bytes(q[0].color),
                 depth: (p.dot(u.cross(v)) * 16.).round() as i32,
@@ -56,16 +63,25 @@ pub fn terrain(meshes: &[Mesh]) -> Vec<Vertex> {
                 .or_default()
                 .insert((p.dot(v).round() as i32, p.dot(u).round() as i32), p);
         } else {
-            let verts = [0, 1, 2, 3]
-                .map(|i| Vertex::new(q[i].position, tile, axis, q[i].uv * 8. - atlas, q[i].color));
+            let verts = [0, 1, 2, 3].map(|i| {
+                let mut v = Vertex::new(
+                    q[i].position,
+                    tile,
+                    axis | flags,
+                    q[i].uv * 8. - atlas,
+                    q[i].color,
+                );
+                v.0[5] = edges;
+                v
+            });
             output.extend(verts);
-            if axis == 0 || matches!(tile, 7 | 55) {
+            if axis == 0 {
                 output.extend([verts[3], verts[2], verts[1], verts[0]]);
             }
         }
     }
     for (key, mut cells) in planes {
-        let (u, v) = match key.axis {
+        let (u, v) = match key.axis & 15 {
             1 => (Vec3::X, Vec3::Z),
             2 => (Vec3::X, -Vec3::Z),
             3 => (Vec3::X, -Vec3::Y),

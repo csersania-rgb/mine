@@ -5,17 +5,42 @@ use super::{
 };
 use crate::world::World;
 use macroquad::prelude::*;
-use std::{
-    collections::{HashMap, HashSet},
-    time::{Duration, Instant},
-};
+use std::collections::{HashMap, HashSet};
 type Key = (i32, i32, i32);
 #[derive(Default)]
 pub struct Clipmap {
     pub(super) tiles: HashMap<Key, ChunkMesh>,
     queue: Vec<Key>,
-    anchor: Option<(IVec2, i32)>,
+    wanted: HashSet<Key>,
+    staged: HashMap<Key, ChunkMesh>,
+    worker: Option<PatchWorker>,
+    anchor: Option<(IVec2, i32, i32)>,
     pub revision: u64,
+}
+struct PatchWorker {
+    jobs: std::sync::mpsc::Sender<Key>,
+    results: std::sync::mpsc::Receiver<(Key, ChunkMesh)>,
+    busy: HashSet<Key>,
+}
+impl PatchWorker {
+    fn new(world: &World) -> Self {
+        let sample = world.mesh_snapshot(IVec2::splat(-8));
+        let (jobs, requests) = std::sync::mpsc::channel::<Key>();
+        let (output, results) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for key in requests {
+                let (x, z, s) = key;
+                if output.send((key, patch(&sample, x, z, s))).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            jobs,
+            results,
+            busy: Default::default(),
+        }
+    }
 }
 fn patches(out: &mut HashSet<Key>, p: IVec2, span: i32, eye: IVec2, range: i32, size: i32) {
     if p.min_element() >= size || p.x >= size || p.y >= size || p.x + span <= 0 || p.y + span <= 0 {
@@ -25,12 +50,6 @@ fn patches(out: &mut HashSet<Key>, p: IVec2, span: i32, eye: IVec2, range: i32, 
         .as_vec2()
         .length();
     if nearest > range as f32 + 32. {
-        return;
-    }
-    let farthest = ((p + IVec2::splat(span / 2) - eye).abs() + IVec2::splat(span / 2))
-        .as_vec2()
-        .length();
-    if farthest < 80. {
         return;
     }
     if span > 32 && nearest < (span * 2) as f32 {
@@ -47,13 +66,15 @@ fn patches(out: &mut HashSet<Key>, p: IVec2, span: i32, eye: IVec2, range: i32, 
 impl Clipmap {
     pub fn settled(&self) -> bool {
         self.queue.is_empty()
+            && self.staged.is_empty()
+            && self.worker.as_ref().is_none_or(|w| w.busy.is_empty())
     }
     pub fn update(&mut self, world: &World, eye: Vec3, distance: i32) {
         let anchor = eye.xz().as_ivec2() / 32;
-        if self.anchor != Some((anchor, distance)) {
+        if self.anchor != Some((anchor, distance, world.near)) {
             let mut wanted = HashSet::new();
             let center = anchor * 32;
-            if distance > 160 {
+            if distance > world.near {
                 for z in
                     (center.y - distance - 64).div_euclid(2048)..=(center.y + distance + 64) / 2048
                 {
@@ -71,29 +92,54 @@ impl Clipmap {
                     }
                 }
             }
-            self.tiles.retain(|k, _| wanted.contains(k));
+            self.staged.retain(|k, _| wanted.contains(k));
+            self.wanted = wanted.clone();
             self.queue = wanted
                 .into_iter()
-                .filter(|k| !self.tiles.contains_key(k))
+                .filter(|k| !self.tiles.contains_key(k) && !self.staged.contains_key(k))
                 .collect();
             self.queue.sort_by_key(|&(x, z, s)| {
                 std::cmp::Reverse((ivec2(x + s / 2, z + s / 2) - center).length_squared())
             });
             self.revision = serial();
-            self.anchor = Some((anchor, distance));
+            self.anchor = Some((anchor, distance, world.near));
         }
-        let start = Instant::now();
-        while let Some((x, z, span)) = self.queue.pop() {
-            self.tiles.insert((x, z, span), patch(world, x, z, span));
-            self.revision = serial();
-            if start.elapsed() >= Duration::from_micros(800) {
-                break;
+        if self.wanted.is_empty() {
+            self.worker = None;
+            self.staged.clear();
+            if !self.tiles.is_empty() {
+                self.tiles.clear();
+                self.revision = serial();
             }
+            return;
+        }
+        let worker = self.worker.get_or_insert_with(|| PatchWorker::new(world));
+        while let Ok((k, m)) = worker.results.try_recv() {
+            worker.busy.remove(&k);
+            if self.wanted.contains(&k) {
+                self.staged.insert(k, m);
+            }
+        }
+        while worker.busy.len() < 4 {
+            let Some(k) = self.queue.pop() else { break };
+            if worker.busy.insert(k) {
+                worker.jobs.send(k).expect("clipmap worker");
+            }
+        }
+        // Publish a complete replacement cover in one frame. Never draw overlapping
+        // parent and child patches while the new subdivision is being generated.
+        if self.queue.is_empty()
+            && worker.busy.is_empty()
+            && (!self.staged.is_empty() || self.tiles.len() != self.wanted.len())
+        {
+            self.tiles.retain(|k, _| self.wanted.contains(k));
+            self.tiles.extend(self.staged.drain());
+            self.revision = serial();
         }
     }
 }
 fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
-    let divisions = if span <= 64 { 16 } else { 8 };
+    let divisions = 16;
     let row = divisions + 1;
     let step = span / divisions;
     let samples: Vec<_> = (0..row * row)
@@ -110,13 +156,15 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
             )
         })
         .collect();
+    let colors = crate::textures::average_albedo();
     let mut packed = Vec::new();
+    let mut stitches = Vec::new();
     let mut fallback = Mesh {
         vertices: vec![],
         indices: vec![],
         texture: None,
     };
-    let mut quad = |points: [Vec3; 4], tile: u8| {
+    let mut quad = |points: [Vec3; 4], tile: u8, face: u8| {
         let n = (points[3] - points[0])
             .cross(points[1] - points[0])
             .normalize_or_zero();
@@ -126,13 +174,29 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
             .into_iter()
             .zip([Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y])
         {
-            packed.push(Vertex::new(
-                p,
-                tile,
-                7,
-                uv * step as f32,
-                [shade, shade, shade, 255],
-            ));
+            let tint = if face == 13 {
+                let i = ((p.x as i32 - x) / step).clamp(0, divisions);
+                let j = ((p.z as i32 - z) / step).clamp(0, divisions);
+                let at = |i: i32, j: i32| {
+                    samples[(j.clamp(0, divisions) * row + i.clamp(0, divisions)) as usize]
+                };
+                let gx = (at(i + 1, j).0.y - at(i - 1, j).0.y)
+                    / ((i + 1).min(divisions) - (i - 1).max(0)) as f32;
+                let gz = (at(i, j + 1).0.y - at(i, j - 1).0.y)
+                    / ((j + 1).min(divisions) - (j - 1).max(0)) as f32;
+                let normal = vec3(-gx, step as f32, -gz).normalize();
+                let light = 0.68 + 0.32 * normal.dot(vec3(-0.46, 0.8, -0.54)).max(0.);
+                let [r, g, b] = colors[at(i, j).1 as usize].map(|v| (v as f32 * light) as u8);
+                [r, g, b, 255]
+            } else {
+                [shade, shade, shade, 255]
+            };
+            let destination = if (9..=12).contains(&face) {
+                &mut stitches
+            } else {
+                &mut packed
+            };
+            destination.push(Vertex::new(p, tile, face, uv * step as f32, tint));
             if !super::gpu::active() {
                 let color = match tile {
                     9 | 12 => Color::new(0.32, 0.53, 0.51, 1.),
@@ -155,7 +219,11 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
         for i in 0..divisions {
             let k = j * row + i;
             let points = [k, k + 1, k + row + 1, k + row].map(|v| samples[v as usize].0);
-            quad(points, samples[k as usize].1);
+            quad(
+                points,
+                samples[k as usize].1,
+                if span >= 128 { 13 } else { 7 },
+            );
             // Skirts hide T-junctions between grids of different resolution.
             for (edge, boundary) in [
                 (0, j == 0),
@@ -163,17 +231,66 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
                 (2, j == divisions - 1),
                 (3, i == 0),
             ] {
+                let a = points[edge];
+                let b = points[(edge + 1) % 4];
+                let aligned = if edge % 2 == 0 {
+                    a.z as i32
+                } else {
+                    a.x as i32
+                };
+                // Join the coarse edge to each exact voxel top on the opposite
+                // side. The shader enables this strip only at a live handoff.
+                if span <= 128 && aligned % 16 == 0 && super::gpu::active() {
+                    let outward = [IVec2::NEG_Y, IVec2::X, IVec2::Y, IVec2::NEG_X][edge];
+                    let across = |n: i32| {
+                        let t = (n as f32 + 0.5) / step as f32;
+                        let voxel = (a.xz().lerp(b.xz(), t) + outward.as_vec2() * 0.5)
+                            .floor()
+                            .as_ivec2();
+                        world.overview(voxel)
+                    };
+                    let mut start = 0;
+                    let mut current = across(0);
+                    for end in 1..=step {
+                        let next = if end == step { None } else { Some(across(end)) };
+                        if next == Some(current) {
+                            continue;
+                        }
+                        let left = a.lerp(b, start as f32 / step as f32);
+                        let right = a.lerp(b, end as f32 / step as f32);
+                        let (level, mat) = current;
+                        let top = level as f32 + if mat.liquid() { 0.88 } else { 1. };
+                        if (left.y - top).abs().max((right.y - top).abs()) > 0.025 {
+                            let strip = [
+                                left,
+                                right,
+                                vec3(right.x, top, right.z),
+                                vec3(left.x, top, left.z),
+                            ];
+                            quad(strip, mat.tile(1) as u8, 9 + edge as u8);
+                            quad(
+                                [strip[3], strip[2], strip[1], strip[0]],
+                                mat.tile(1) as u8,
+                                9 + edge as u8,
+                            );
+                        }
+                        start = end;
+                        if let Some(next) = next {
+                            current = next;
+                        }
+                    }
+                }
                 if boundary {
                     let a = points[edge];
                     let b = points[(edge + 1) % 4];
                     let drop = Vec3::Y * step as f32 * 2.;
-                    quad([b, a, a - drop, b - drop], samples[k as usize].1);
+                    quad([b, a, a - drop, b - drop], samples[k as usize].1, 7);
                 }
             }
         }
     }
     // Keep individual crowns in the middle rings, then thin to representative stands.
-    if span <= 512 {
+    if span <= 1024 {
         let stride = (span / 64).max(1) as usize;
         for gz in (z / 8..(z + span) / 8).step_by(stride) {
             for gx in (x / 8..(x + span) / 8).step_by(stride) {
@@ -201,6 +318,15 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
                     let a = i as f32 * std::f32::consts::FRAC_PI_2 + 0.78;
                     foot + vec3(r * a.cos(), y, r * a.sin())
                 };
+                if span >= 128 {
+                    // A compact crown preserves the visible outline of distant trees.
+                    for i in 0..4 {
+                        let base = ring(i, radius, h * 0.36);
+                        let next = ring(i + 1, radius, h * 0.36);
+                        quad([ring(i + 1, 0.2, h), ring(i, 0.2, h), base, next], leaf, 14);
+                    }
+                    continue;
+                }
                 for i in 0..4 {
                     for (y0, r0, y1, r1, tile) in [
                         (0., 0.55, h * 0.46, 0.4, 5),
@@ -228,6 +354,7 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
                                 ring(i + 1, r0, y0),
                             ],
                             tile,
+                            14,
                         );
                     }
                 }
@@ -236,7 +363,12 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
     }
     let low = samples.iter().map(|s| s.0.y).fold(f32::MAX, f32::min) - 2. * step as f32;
     let high = samples.iter().map(|s| s.0.y).fold(f32::MIN, f32::max) + 21.;
+    let outer = packed.len();
+    packed.extend(stitches);
     ChunkMesh {
+        outer,
+        ground: packed.len(),
+        generated_trees: false,
         packed,
         serial: serial(),
         bounds: [x as f32, z as f32, span as f32, -640.],

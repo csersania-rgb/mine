@@ -3,6 +3,7 @@ use super::Player;
 use macroquad::prelude::*;
 
 pub struct Avatar {
+    pub items: Mesh,
     pub head: Mesh,
     pub body: Mesh,
     pub legs: Mesh,
@@ -13,6 +14,7 @@ struct Builder {
     mesh: Mesh,
     rotation: Quat,
     feet: Vec3,
+    scale: f32,
 }
 impl Builder {
     fn new(p: &Player) -> Self {
@@ -24,6 +26,7 @@ impl Builder {
             },
             rotation: Quat::from_rotation_y(-p.yaw),
             feet: p.feet,
+            scale: if p.crouched { 0.75 } else { 1. },
         }
     }
     fn quad(&mut self, points: [Vec3; 4], colour: u32) {
@@ -41,7 +44,7 @@ impl Builder {
         let i = self.mesh.vertices.len() as u16;
         for p in points {
             self.mesh.vertices.push(Vertex::new2(
-                self.feet + self.rotation * p,
+                self.feet + self.rotation * (p * vec3(1., self.scale, 1.)),
                 Vec2::ZERO,
                 color,
             ));
@@ -207,10 +210,85 @@ impl Avatar {
             0xb97245,
         );
         Self {
+            items: Builder::new(p).mesh,
             legs,
             body: b.mesh,
             head: h.mesh,
             show_head,
+        }
+    }
+}
+
+impl Avatar {
+    pub fn interact(&mut self, player: &Player, swing: f32) {
+        if swing <= 0. {
+            return;
+        }
+        let arm = player.direction().cross(Vec3::Y).normalize_or_zero();
+        let shoulder = player.eye() - Vec3::Y * 0.29;
+        for v in &mut self.body.vertices {
+            let offset = v.position - shoulder;
+            if offset.dot(arm) > 0.17 && offset.y < -0.05 && offset.y > -0.63 {
+                let phase = (swing * std::f32::consts::PI).sin();
+                v.position += player.direction() * phase * (-offset.y) * 0.75;
+                v.position.y += phase * (-offset.y) * 0.4;
+            }
+        }
+    }
+    pub fn world_items(
+        &mut self,
+        drops: &[crate::game::inventory::DropItem],
+        atlas: &Texture2D,
+        eye: Vec3,
+        grass: Option<IVec3>,
+    ) {
+        self.items.texture = Some(atlas.clone());
+        for d in drops {
+            let p = Vec3::from_array(d.pos);
+            if p.distance_squared(eye) < 64. * 64. {
+                self.box_mesh(p, Vec3::splat(0.14), d.stack.block, WHITE);
+            }
+        }
+        if let Some(p) = grass {
+            for along in 0..3 {
+                for a in [0., 1.] {
+                    for b in [0., 1.] {
+                        let mut c = Vec3::ZERO;
+                        c[along] = 0.5;
+                        c[(along + 1) % 3] = a;
+                        c[(along + 2) % 3] = b;
+                        let mut rad = Vec3::splat(0.009);
+                        rad[along] = 0.5;
+                        self.box_mesh(p.as_vec3() + c, rad, crate::blocks::Block::Chalk, WHITE);
+                    }
+                }
+            }
+        }
+    }
+    fn box_mesh(&mut self, p: Vec3, r: Vec3, block: crate::blocks::Block, tint: Color) {
+        if self.items.vertices.len() > 65000 {
+            return;
+        }
+        for axis in 0..3 {
+            for sign in [-1., 1.] {
+                let mut n = Vec3::ZERO;
+                n[axis] = sign;
+                let mut a = Vec3::ZERO;
+                a[(axis + 1) % 3] = 1.;
+                let b = n.cross(a);
+                let idx = self.items.vertices.len() as u16;
+                for (corner, uv) in [n - a - b, n + a - b, n + a + b, n - a + b]
+                    .into_iter()
+                    .zip(crate::textures::uv(block.tile(n.y as i32)))
+                {
+                    self.items
+                        .vertices
+                        .push(Vertex::new2(p + corner * r, uv, tint));
+                }
+                self.items
+                    .indices
+                    .extend([idx, idx + 1, idx + 2, idx, idx + 2, idx + 3]);
+            }
         }
     }
 }

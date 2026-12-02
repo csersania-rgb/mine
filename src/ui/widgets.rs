@@ -167,11 +167,16 @@ impl<'a> Ui<'a> {
     }
     pub fn cube(&self, x: f32, y: f32, size: f32, block: Block, atlas: &Texture2D) {
         let (x, y, s) = (x * self.s, y * self.s, size * self.s);
-        let top = vec2(x, y);
-        let l = vec2(x - s, y + s * 0.5);
-        let r = vec2(x + s, y + s * 0.5);
-        let mid = vec2(x, y + s);
-        let drop = vec2(0., s);
+        let (s, height) = if let Some((root, width)) = block.wood_detail() {
+            (s * if root { 0.78 } else { 0.44 + width * 0.55 }, s * width)
+        } else {
+            (s, s)
+        };
+        let top = vec2(x, y + s - height);
+        let l = top + vec2(-s, s * 0.5);
+        let r = top + vec2(s, s * 0.5);
+        let mid = top + vec2(0., s);
+        let drop = vec2(0., height);
         let mut mesh = Mesh {
             vertices: Vec::with_capacity(12),
             indices: Vec::with_capacity(18),

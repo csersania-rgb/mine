@@ -38,7 +38,31 @@ pub fn cast(world: &World, eye: Vec3, direction: Vec3, reach: f32) -> Option<Hit
         if world.get(cell).solid() || world.get(cell) == crate::blocks::Block::TallGrass {
             let mut normal = IVec3::ZERO;
             normal[axis] = -step[axis];
-            return Some(Hit { cell, normal });
+            if let Some((lo, hi)) = world.detail_bounds(cell, world.get(cell)) {
+                let mut enter = 0.;
+                let mut exit = reach;
+                for i in 0..3 {
+                    if direction[i].abs() < 1e-7 {
+                        if eye[i] < lo[i] || eye[i] > hi[i] {
+                            exit = -1.;
+                        }
+                    } else {
+                        let a = (lo[i] - eye[i]) / direction[i];
+                        let b = (hi[i] - eye[i]) / direction[i];
+                        if a.min(b) > enter {
+                            enter = a.min(b);
+                            normal = IVec3::ZERO;
+                            normal[i] = -step[i];
+                        }
+                        exit = exit.min(a.max(b));
+                    }
+                }
+                if enter <= exit {
+                    return Some(Hit { cell, normal });
+                }
+            } else {
+                return Some(Hit { cell, normal });
+            }
         }
         time[axis] += delta[axis];
     }

@@ -28,6 +28,10 @@ pub struct Player {
     pub pitch: f32,
     pub grounded: bool,
     pub creative: bool,
+    pub flying: bool,
+    pub crouched: bool,
+    pub speed: f32,
+    remainder: Vec3,
     velocity_y: f32,
     step_distance: f32,
 }
@@ -45,6 +49,10 @@ impl Player {
             pitch: -0.14,
             grounded: false,
             creative: false,
+            flying: false,
+            crouched: false,
+            speed: 1.,
+            remainder: Vec3::ZERO,
             velocity_y: 0.0,
             step_distance: 0.0,
         };
@@ -73,7 +81,7 @@ impl Player {
         }
     }
     pub fn eye(&self) -> Vec3 {
-        self.feet + Vec3::Y * 1.59
+        self.feet + Vec3::Y * if self.crouched { 1.05 } else { 1.59 }
     }
     pub fn direction(&self) -> Vec3 {
         vec3(
@@ -83,19 +91,33 @@ impl Player {
         )
     }
 
-    fn bounds(feet: Vec3) -> (IVec3, IVec3) {
+    fn bounds(feet: Vec3, height: f32) -> (IVec3, IVec3) {
         let min = feet + vec3(-RADIUS, 0.0, -RADIUS);
-        let max = feet + vec3(RADIUS, HEIGHT, RADIUS);
+        let max = feet + vec3(RADIUS, height, RADIUS);
         // The upper face is exclusive, including at large map coordinates.
         (min.floor().as_ivec3(), max.ceil().as_ivec3() - IVec3::ONE)
     }
 
     fn collides(world: &World, feet: Vec3) -> bool {
-        let (a, b) = Self::bounds(feet);
+        Self::overlaps(world, feet, HEIGHT)
+    }
+    fn obstacle(world: &World, feet: Vec3, height: f32, cell: IVec3) -> Option<(Vec3, Vec3)> {
+        if !world.obstructs(cell) {
+            return None;
+        }
+        let bounds = world
+            .detail_bounds(cell, world.get(cell))
+            .unwrap_or((cell.as_vec3(), cell.as_vec3() + Vec3::ONE));
+        let lo = feet - vec3(RADIUS, 0., RADIUS);
+        let hi = feet + vec3(RADIUS, height, RADIUS);
+        (lo.cmplt(bounds.1).all() && hi.cmpgt(bounds.0).all()).then_some(bounds)
+    }
+    fn overlaps(world: &World, feet: Vec3, height: f32) -> bool {
+        let (a, b) = Self::bounds(feet, height);
         for y in a.y..=b.y {
             for z in a.z..=b.z {
                 for x in a.x..=b.x {
-                    if world.obstructs(ivec3(x, y, z)) {
+                    if Self::obstacle(world, feet, height, ivec3(x, y, z)).is_some() {
                         return true;
                     }
                 }
@@ -105,7 +127,7 @@ impl Player {
     }
 
     pub fn occupies(&self, block: IVec3) -> bool {
-        let (a, b) = Self::bounds(self.feet);
+        let (a, b) = Self::bounds(self.feet, self.height());
         block.cmpge(a).all() && block.cmple(b).all()
     }
 
@@ -114,26 +136,73 @@ impl Player {
             return false;
         }
         let mut next = self.feet;
-        next[axis] += distance;
-        if !Self::collides(world, next) {
-            self.feet = next;
+        // Carry fractions smaller than a world-coordinate ULP into the next substep.
+        let requested = distance + self.remainder[axis];
+        next[axis] += requested;
+        self.remainder[axis] = requested - (next[axis] - self.feet[axis]);
+        if next[axis] == self.feet[axis] {
             return false;
         }
-        let (a, b) = Self::bounds(next);
-        let lower = if axis == 1 { 0.0 } else { RADIUS };
-        let upper = if axis == 1 { HEIGHT } else { RADIUS };
-        self.feet[axis] = if distance > 0.0 {
-            b[axis] as f32 - upper - GAP
-        } else {
-            (a[axis] + 1) as f32 + lower + GAP
-        };
-        true
+        if axis != 1
+            && self.crouched
+            && self.grounded
+            && !Self::overlaps(world, next - Vec3::Y * 0.12, self.height())
+        {
+            return true;
+        }
+        let height = self.height();
+        let (a, b) = Self::bounds(next, height);
+        let lower = if axis == 1 { 0. } else { RADIUS };
+        let upper = if axis == 1 { height } else { RADIUS };
+        let mut resolved = next[axis];
+        let mut contact = false;
+        for x in a.x..=b.x {
+            for y in a.y..=b.y {
+                for z in a.z..=b.z {
+                    if let Some((lo, hi)) = Self::obstacle(world, next, height, ivec3(x, y, z)) {
+                        contact = true;
+                        resolved = if distance > 0. {
+                            resolved.min(lo[axis] - upper - GAP).max(self.feet[axis])
+                        } else {
+                            resolved.max(hi[axis] + lower + GAP).min(self.feet[axis])
+                        };
+                    }
+                }
+            }
+        }
+        self.feet[axis] = resolved;
+        if contact {
+            self.remainder[axis] = 0.;
+        }
+        contact
     }
 
+    fn height(&self) -> f32 {
+        if self.crouched {
+            1.35
+        } else {
+            HEIGHT
+        }
+    }
+    pub fn teleport(&mut self, w: &World, p: Vec3) -> bool {
+        if Self::overlaps(w, p, self.height()) {
+            return false;
+        }
+        self.feet = p;
+        self.remainder = Vec3::ZERO;
+        self.velocity_y = 0.;
+        self.grounded = false;
+        true
+    }
+    pub fn toggle_flight(&mut self) {
+        self.flying = self.creative && !self.flying;
+        self.velocity_y = 0.;
+    }
     pub fn command(&mut self, input: &str) -> &'static str {
         match input.trim().to_ascii_lowercase().as_str() {
             "/cm" => {
                 self.creative = !self.creative;
+                self.flying = self.creative;
                 self.velocity_y = 0.;
                 self.step_distance = 0.;
                 if self.creative {
@@ -154,9 +223,12 @@ impl Player {
         let step = dt / steps as f32;
         let heading = vec3(self.yaw.sin(), 0., -self.yaw.cos());
         let horizontal = heading * motion.forward + heading.cross(Vec3::Y) * motion.strafe;
-        if self.creative {
+        self.crouched =
+            !self.flying && (motion.crouch || (self.crouched && Self::collides(world, self.feet)));
+        if self.creative && self.flying {
             let vertical = i32::from(motion.jump) - i32::from(motion.crouch);
-            let delta = (horizontal + Vec3::Y * vertical as f32).normalize_or_zero() * (11. * step);
+            let delta = (horizontal + Vec3::Y * vertical as f32).normalize_or_zero()
+                * (11. * step * self.speed);
             let ceiling = world.landscape.top() as f32 + 2.;
             self.grounded = false;
             for _ in 0..steps {
@@ -170,7 +242,7 @@ impl Player {
             .get((self.feet + Vec3::Y * 0.65).floor().as_ivec3())
             .liquid();
         let speed = if water {
-            3.1
+            4.8
         } else if motion.crouch {
             2.0
         } else if motion.sprint {
@@ -178,7 +250,7 @@ impl Player {
         } else {
             4.25
         };
-        let walk = horizontal.normalize_or_zero() * speed;
+        let walk = horizontal.normalize_or_zero() * speed * self.speed;
         if motion.jump && (self.grounded || water) {
             self.velocity_y = if water && world.get(self.eye().floor().as_ivec3()).liquid() {
                 4.5
@@ -192,8 +264,8 @@ impl Player {
         for _ in 0..steps {
             self.move_axis(world, 0, walk.x * step);
             self.move_axis(world, 2, walk.z * step);
-            self.velocity_y = (self.velocity_y - if water { 7.0 } else { 24.0 } * step)
-                .max(if water { -2.0 } else { -33.0 });
+            self.velocity_y = (self.velocity_y - if water { 12.0 } else { 24.0 } * step)
+                .max(if water { -4.6 } else { -33.0 });
             let dy = self.velocity_y * step;
             let contact = self.move_axis(world, 1, dy);
             self.grounded = contact && dy < 0.0;
@@ -201,8 +273,8 @@ impl Player {
                 self.velocity_y = 0.0;
             }
         }
-        self.grounded =
-            self.velocity_y <= 0.0 && Self::collides(world, self.feet - Vec3::Y * (GAP + 0.001));
+        self.grounded = self.velocity_y <= 0.0
+            && Self::overlaps(world, self.feet - Vec3::Y * (GAP + 0.001), self.height());
         if self.grounded {
             self.step_distance += (self.feet - start).xz().length();
         }

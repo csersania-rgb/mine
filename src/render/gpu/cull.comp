@@ -2,12 +2,13 @@
 layout(local_size_x=64) in;
 struct Chunk {vec4 bounds; vec4 vertical; uvec4 draw;};
 layout(std430,binding=1) readonly buffer Chunks {Chunk chunks[];};
-layout(std430,binding=2) writeonly buffer Commands {uvec4 commands[];};
+struct Draw {uint count, instances, firstIndex, baseVertex, baseInstance;};
+layout(std430,binding=2) writeonly buffer Commands {Draw commands[];};
 layout(std430,binding=3) buffer Stats {uint visibleCount,frustumCount,occludedCount,triangleCount;};
 uniform mat4 VP;
 uniform vec3 Origin,Eye;
 uniform int Count,Shadow;
-uniform float Range;
+uniform float Range,Near;uniform float TreeRange; uniform int ReadyAll; uniform float TerrainRange;
 bool hits(vec3 point,vec3 lo,vec3 hi){
     vec3 dir=point-Eye;
     vec3 inv=1./mix(dir,vec3(1e-7),lessThan(abs(dir),vec3(1e-7)));
@@ -30,12 +31,12 @@ void main(){
     bool visible=outside==0 && length(clamp(Eye.xz,low.xz,high.xz)-Eye.xz)<Range;
     // Discard fully covered clipmap patches before issuing their draw commands.
     float farthest=length(max(abs(low.xz-Eye.xz),abs(high.xz-Eye.xz)));
-    if(c.bounds.w < -512. && farthest < 140.) visible=false;
-    if(Shadow==0 && c.bounds.w >= -512. && Range>160. && length(clamp(Eye.xz,low.xz,high.xz)-Eye.xz)>=140.) visible=false;
+    if(ReadyAll!=0 && c.bounds.w < -512. && farthest < min(Near,TreeRange)-18.) visible=false;
+    if(c.bounds.w >= -512. && TerrainRange>Near && distance((low.xz+high.xz)*.5,Eye.xz)>Near) visible=false;
     bool inView=visible;
     if(visible && Shadow==0){
         vec3 mid=(low+high)*0.5;
-        for(int j=0;j<Count;j++){
+        for(int j=0;j<min(Count,64);j++){
             vec4 b=chunks[j].bounds;
             if(j==id || b.w<=-512.)continue;
             vec3 lo=vec3(b.x,-512.,b.y)+0.02,hi=vec3(b.x+b.z,b.w,b.y+b.z)-0.02;
@@ -45,9 +46,16 @@ void main(){
             if(covered){visible=false;break;}
         }
     }
+    float nearDist=length(clamp(Eye.xz,low.xz,high.xz)-Eye.xz);
+    uint vertexCount=nearDist>48.?c.draw.w:c.draw.x;
+    if(c.bounds.w < -512.){
+        bool boundary=nearDist<Near+14. && (ReadyAll==0 || farthest>Near-14.);
+        vertexCount=boundary?c.draw.x:c.draw.w;
+    }
+    if(c.vertical.w>.5 && distance((low.xz+high.xz)*.5,Eye.xz)>TreeRange)vertexCount=uint(c.vertical.z);
     if(Shadow==0){
-        if(visible){atomicAdd(visibleCount,1);atomicAdd(triangleCount,c.draw.x/3u);}
+        if(visible){atomicAdd(visibleCount,1);atomicAdd(triangleCount,vertexCount/3u);}
         else if(inView)atomicAdd(occludedCount,1);else atomicAdd(frustumCount,1);
     }
-    commands[id]=uvec4(c.draw.x,visible?1u:0u,c.draw.z,0u);
+    commands[id]=Draw(vertexCount,visible?1u:0u,0u,c.draw.z,0u);
 }

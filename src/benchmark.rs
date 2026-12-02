@@ -34,6 +34,7 @@ pub async fn run() {
         fps_limit: option("--fps-limit")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0),
+        anisotropy: 16,
         aa,
         dof: args.iter().any(|v| v == "--dof"),
         upscale: if args.iter().any(|v| v == "--fsr") {
@@ -48,7 +49,7 @@ pub async fn run() {
         // Choose low terrain so the comparison is lit by direct sunlight.
         (0..256)
             .min_by_key(|&seed| {
-                let world = World::new(Landscape::Continent, seed, Default::default());
+                let world = World::new(Landscape::Mainland, seed, Default::default());
                 [-24, 0, 24]
                     .iter()
                     .flat_map(|dx| {
@@ -60,7 +61,7 @@ pub async fn run() {
     } else {
         41729
     };
-    let mut world = World::new(Landscape::Continent, seed, Default::default());
+    let mut world = World::new(Landscape::Mainland, seed, Default::default());
     let spawn = world.start_column();
     world.load_neighbours(spawn / CHUNK);
     let mut player = Player::spawn(&world, None);
@@ -93,12 +94,36 @@ pub async fn run() {
             }
         }
     }
-    let base = player.feet;
+    let forest = args.iter().any(|a| a == "--forest");
+    let mut base = player.feet;
+    if forest {
+        let mut best = (0, spawn);
+        for dz in -10..=10 {
+            for dx in -10..=10 {
+                let p = spawn + ivec2(dx, dz) * 96;
+                let trees = (-2..=2)
+                    .flat_map(|gz| (-2..=2).map(move |gx| (gx, gz)))
+                    .filter(|(gx, gz)| world.tree_anchor(p.x / 8 + gx, p.y / 8 + gz).is_some())
+                    .count();
+                if trees > best.0 {
+                    best = (trees, p);
+                }
+            }
+        }
+        base.x = best.1.x as f32 + 0.5;
+        base.z = best.1.y as f32 + 0.5;
+        eprintln!(
+            "Forest route: {} occupied tree anchors of 25, start {:?}",
+            best.0, best.1
+        );
+    }
     let mut terrain = Terrain::new(&world);
+    terrain.configure(&mut world, &s);
     let atlas = textures::terrain();
     let basis = world.start_basis();
     let mut pacing = crate::FramePacer::default();
     let mut times = Vec::new();
+    let mut profile = Vec::new();
     let mut frame = -1;
     while frame < 360 {
         let started = Instant::now();
@@ -110,6 +135,24 @@ pub async fn run() {
             world.overview(xz.as_ivec2()).0 as f32 + 1.05 + (tick / 360.) * 14.,
             xz.y,
         );
+        if forest {
+            player.feet.y = world.overview(xz.as_ivec2()).0 as f32 + 2.;
+        }
+        if forest {
+            let mut best = f32::MAX;
+            for dz in -3..=3 {
+                for dx in -3..=3 {
+                    let q = xz.as_ivec2() + ivec2(dx, dz);
+                    let y = world.overview(q).0 + 1;
+                    let foot = ivec3(q.x, y, q.y);
+                    let score = (dx * dx + dz * dz) as f32;
+                    if score < best && !(0..3).any(|dy| world.get(foot + IVec3::Y * dy).solid()) {
+                        best = score;
+                        player.feet = foot.as_vec3() + vec3(0.5, 0.03, 0.5);
+                    }
+                }
+            }
+        }
         let d = basis * vec2(0.38, -0.92);
         let forward = if crossing.is_some() {
             player.feet = vec3(63707.5, 19.01, if frame < 0 { 64479.99 } else { 64480.01 });
@@ -117,8 +160,22 @@ pub async fn run() {
         } else {
             vec3(d.x, -0.19, d.y).normalize()
         };
-        let eye = player.eye();
+        let (eye, forward) =
+            if let Some(height) = option("--altitude").and_then(|v| v.parse::<f32>().ok()) {
+                (
+                    vec3(player.feet.x, height, player.feet.z),
+                    vec3(d.x, -0.9, d.y).normalize(),
+                )
+            } else {
+                (player.eye(), forward)
+            };
+        if let Some(time) = option("--time").and_then(|v| v.parse::<u16>().ok()) {
+            world.time = time % 24000
+        }
+
+        let pre = started.elapsed().as_secs_f32() * 1000.;
         terrain.stream(&mut world, eye, s.distance, &atlas);
+        let stream = started.elapsed().as_secs_f32() * 1000. - pre;
         let model = Avatar::new(&player, tick * 0.12, 0.6, false);
         renderer.scene(
             (&terrain, &world),
@@ -148,10 +205,20 @@ pub async fn run() {
                 get_screen_data().export_png(file);
             }
         }
+        let render = started.elapsed().as_secs_f32() * 1000. - pre - stream;
         next_frame().await;
         pacing.wait(started, s.fps_limit);
         let now = Instant::now();
         if frame >= 0 || terrain.settled() {
+            if frame >= 0 {
+                profile.push((
+                    started.elapsed().as_secs_f32() * 1000.,
+                    pre,
+                    stream,
+                    render,
+                    frame,
+                ));
+            }
             times.push(now);
             frame += 1;
         }
@@ -160,6 +227,13 @@ pub async fn run() {
         .windows(2)
         .map(|w| (w[1] - w[0]).as_secs_f64() * 1000.)
         .collect();
+    if args.iter().any(|s| s == "--profile") {
+        profile.sort_by(|a, b| b.0.total_cmp(&a.0));
+        eprintln!(
+            "Slow frames (total, route, streaming, render, frame): {:?}",
+            &profile[..6]
+        );
+    }
     ms.sort_by(f64::total_cmp);
     let mean = ms.iter().sum::<f64>() / ms.len() as f64;
     eprintln!(

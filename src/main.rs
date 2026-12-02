@@ -22,6 +22,12 @@ mod world;
 
 use macroquad::prelude::*;
 
+pub fn set_window_mode(s: &settings::Settings) {
+    #[cfg(windows)]
+    windows_input::window_mode(s.borderless, s.fullscreen);
+    #[cfg(not(windows))]
+    set_fullscreen(s.fullscreen || s.borderless);
+}
 fn config() -> macroquad::conf::Conf {
     let bench = std::env::args().any(|a| a == "--benchmark");
     macroquad::conf::Conf {

@@ -47,6 +47,9 @@ pub struct Settings {
     pub distance: i32,
     pub show_fps: bool,
     pub fps_limit: u32,
+    pub lod_percent: i32,
+    pub detailed_leaves: bool,
+    pub borderless: bool,
     pub aa: Aa,
     pub upscale: Upscale,
     pub dof: bool,
@@ -68,6 +71,9 @@ impl Default for Settings {
             distance: 104,
             show_fps: false,
             fps_limit: 120,
+            lod_percent: 100,
+            detailed_leaves: true,
+            borderless: false,
             aa: Aa::Off,
             upscale: Upscale::Native,
             dof: false,
@@ -84,11 +90,17 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn near_distance(&self) -> i32 {
+        (((self.distance as f32).sqrt() * 2.2).clamp(128., 224.) * self.lod_percent as f32 / 100.)
+            .round()
+            .clamp(96., 320.) as i32
+    }
     pub fn sanitize(&mut self) {
         self.distance = self.distance.clamp(DISTANCE_RANGE.0, DISTANCE_RANGE.1);
         if self.fps_limit != 0 {
             self.fps_limit = self.fps_limit.clamp(30, 360);
         }
+        self.lod_percent = self.lod_percent.clamp(60, 150);
         self.anisotropy = self.anisotropy.clamp(2, 16);
         self.fov = self.fov.clamp(55, 95);
         self.volume = self.volume.clamp(0, 100);

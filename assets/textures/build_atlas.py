@@ -117,7 +117,7 @@ def geology(index, rgb, v, rng, grain, detail, mottling, field):
             v = 32*(shade-.45) + 36*np.exp(-edge*36) + field(4, 35)*5
         else:
             fold = wave(6*y + 1.5*wave(x) + .34*wave(2*x+y))
-            v = 29*fold + 10*wave(14*y + 3*wave(x)) + grain*10
+            v = 5*fold*(0.55 + 0.45*mottling) + field(7,25)*8 + mottling*9 + grain*7
     elif index in (22, 29, 30, 33, 44, 45, 53):
         count={22:76,29:420,30:610,33:800,44:190,45:215,53:180}[index]
         shade, radial, edge = inclusions(rng,count,1.28 if index in (22,45) else 1.)
@@ -241,8 +241,9 @@ def tile(index, base, style):
     ).convert("RGBA")
     draw = ImageDraw.Draw(result)
     if style in ("needles", "leaves"):
+        result.putalpha(0)
         # Overlapping twigs with paired needles or folded broad leaves.
-        for _ in range(92):
+        for _ in range(42 if style=="leaves" else 50):
             px, py = rng.integers(0, N, 2)
             angle=rng.uniform(0,2*np.pi)
             tangent=np.array([np.cos(angle),np.sin(angle)])
@@ -264,36 +265,41 @@ def tile(index, base, style):
                             else:
                                 mid=(stem+tip)*.5
                                 draw.polygon([tuple(stem),tuple(mid+tangent*2.7),tuple(tip),tuple(mid-tangent*2.8)], fill=color)
-    if style in ("grass","sandstone") or index in (18,19,20,60,61,62):
-        # Give rotated neighbours a matching border while retaining their individual centres.
-        pixels=np.array(result)
-        edge=np.minimum.reduce([X,Y,N-1-X,N-1-Y])
-        weight=np.clip(edge/6.,0,1)[...,None]
-        pixels[...,:3]=weight*pixels[...,:3]+(1-weight)*color[:3]
-        result=Image.fromarray(pixels)
     return result
 
 
 def atlas():
     sheet = Image.new("RGBA", (1024, 1024))
     tiles = [tile(i, *row.split("|")[1:]) for i, row in enumerate(MATERIALS)]
-    grass = Image.new("RGBA", (N, N))
-    draw = ImageDraw.Draw(grass)
-    rng = np.random.default_rng(767)
-    for _ in range(65):
-        x = int(rng.integers(8, 119))
-        tip = x + int(rng.integers(-24, 25))
-        h = int(rng.integers(30, 120))
-        width = int(rng.integers(2, 5))
-        green = int(rng.integers(0, 40))
-        draw.polygon(
-            [(x - width, 127), (x + width, 127), (tip, 127 - h)],
-            fill=(68 + green, 95 + green, 47 + green // 2, 255),
-        )
+    # The mesh supplies the blade silhouette; the texture supplies its midrib and colour.
+    blade_light = 11*(1-Y/N) + 7*np.exp(-abs(X-N/2)/8)
+    grass = Image.fromarray(np.uint8(np.array([82,106,56]) + blade_light[...,None])).convert("RGBA")
     tiles.append(grass)
     tiles.append(tile(57, "d6b787", "rings"))
     tiles += [tile(58,"839951","grass"),tile(59,"90a15a","grass")]
     tiles += [tile(60+i, MATERIALS[18+i].split("|")[1],"sandstone") for i in range(3)]
+    snowy=np.random.default_rng(19).normal(0,2,(N,N,1)) + (1.3*np.sin(2*np.pi*(X+Y)/N))[...,None]
+    tiles[60]=Image.fromarray(np.uint8(np.array([224,232,237])+snowy)).convert("RGBA")
+    tone, _, edge=inclusions(np.random.default_rng(94),19,1.1)
+    rough=np.random.default_rng(512).normal(0,3,(N,N))
+    cobble=105+24*tone+rough-48*np.exp(-edge*10)
+    tiles[61]=Image.fromarray(np.uint8(cobble[...,None]*np.array([1.02,1.,.96]))).convert("RGBA")
+    crust = np.random.default_rng(515).normal(0,2,(N,N)) + 3*np.sin(2*np.pi*(3*Y/N + .4*np.sin(2*np.pi*X/N)))
+    tiles[62]=Image.fromarray(np.uint8(np.array([197,213,224])+crust[...,None])).convert("RGBA")
+    strip=Image.open(Path(__file__).with_name("mineral-scan.png")).convert("RGB")
+    for i,index in enumerate([37,44,27]):
+        patch=np.array(strip.crop((i*N,0,(i+1)*N,N)),dtype=float)
+        if index==44:
+            grey=patch @ np.array([.299,.587,.114])
+            patch=np.clip(grey[...,None]*np.array([.96,.99,1.03]),0,255)
+        for axis in (0,1):
+            edge=np.swapaxes(patch,0,axis)
+            mid=(edge[0]+edge[-1])*0.5
+            for n in range(6):
+                weight=(6-n)/6
+                edge[n]=edge[n]*(1-weight)+mid*weight
+                edge[-1-n]=edge[-1-n]*(1-weight)+mid*weight
+        tiles[index]=Image.fromarray(patch.astype(np.uint8)).convert("RGBA")
     for i, img in enumerate(tiles):
         x, y = i % 8, i // 8
         sheet.paste(img, (x * N, y * N))

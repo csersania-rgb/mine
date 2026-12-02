@@ -1,19 +1,39 @@
 #version 430 core
 in vec2 uv;out vec4 color;uniform mat4 Inv;uniform vec3 Eye;uniform float Clock;
-float noise(vec2 p){
- vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
- vec4 h=fract(sin(vec4(dot(i,vec2(127.1,311.7)),dot(i+vec2(1,0),vec2(127.1,311.7)),dot(i+vec2(0,1),vec2(127.1,311.7)),dot(i+1.,vec2(127.1,311.7))))*43758.5);
- return mix(mix(h.x,h.y,f.x),mix(h.z,h.w,f.x),f.y);
+layout(binding=11) uniform sampler3D WeatherNoise;
+float volume(vec3 p){
+ vec3 f=fract(p);
+ return textureLod(WeatherNoise,(floor(p)+f*f*(3.-2.*f)+.5)/64.,0.).r;
 }
+uniform vec3 Origin,Sun;uniform float Day,Range;
+layout(binding=5) uniform sampler2D Depth;
 void main(){
- vec4 p=Inv*vec4(uv*2.-1.,1,1);vec3 d=normalize(p.xyz/p.w-Eye);
- float mu=dot(d,normalize(vec3(-.48,.82,-.56)));
- float air=exp(-max(d.y,0.)*3.2);
- vec3 rayleigh=vec3(.26,.50,.79)*(0.75+0.25*mu*mu);
- vec3 sky=mix(rayleigh,vec3(.76,.82,.84),air);
- sky+=vec3(1,.78,.46)*(.15*pow(max(mu,0.),24.)+1.6*smoothstep(.99975,.99993,mu));
- if(d.y>.025){vec2 q=d.xz/max(d.y,.025)*2.+vec2(Clock*.006,0);
- float cloud=.55*noise(q)+.28*noise(q*2.03+17.)+.13*noise(q*4.13-9.)+.04*noise(q*8.31);
- sky=mix(sky,vec3(.96,.94,.89),smoothstep(.52,.70,cloud)*.62*smoothstep(.025,.17,d.y));}
- color=vec4(sky,1);
+ vec4 p=Inv*vec4(uv*2.-1.,0,1);vec3 d=normalize(p.xyz/p.w-Eye);
+ vec3 camera=Origin+Eye;
+ vec3 scattered=vec3(0);float trans=1.;
+ {
+    float vertical=abs(d.y)>.0001?d.y:(d.y<0.?-.0001:.0001);
+    float a=(310.-camera.y)/vertical,b=(450.-camera.y)/vertical;
+    float entry=max(0.,min(a,b));
+    float limit=Range/max(length(d.xz),.001);
+    float depth=texture(Depth,uv).r;
+    vec4 ground=Inv*vec4(uv*2.-1.,depth*2.-1.,1.);
+    float stop=depth<1.?length(ground.xyz/ground.w-Eye):1e5;
+    float exitDist=min(min(limit,stop),max(a,b));
+    float stepLen=(exitDist-entry)/16.;
+    if(stepLen>0.)for(int i=0;i<16;i++){
+        vec3 s=camera+d*(entry+(float(i)+.5)*stepLen);
+        float height=clamp((s.y-310.)/140.,0.,1.);
+        vec3 q=(s+vec3(Clock*1.4,0.,Clock*.3))*.005;
+        float n=volume(q)*.68+volume(q*2.03)*.24+volume(q*4.12)*.08;
+        float density=max(0.,n-.48)*smoothstep(0.,.19,height)*smoothstep(0.,.26,1.-height);
+        density*=1.-smoothstep(Range*.80,Range,length((s-camera).xz));
+        float t=exp(-density*stepLen*.085);
+        vec3 cloud=mix(vec3(.48,.55,.62),vec3(.98,.97,.93),height)*mix(.12,1.,Day);
+        scattered+=trans*(1.-t)*cloud;trans*=t;
+        if(trans<.025)break;
+    }
+
+ }
+ color=vec4(scattered,1.-trans);
 }

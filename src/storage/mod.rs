@@ -17,6 +17,8 @@ pub struct Save {
     pub slot: usize,
     #[serde(default)]
     pub creative: bool,
+    #[serde(default)]
+    pub progress: crate::game::inventory::Progress,
 }
 
 pub struct Entry {
@@ -94,7 +96,7 @@ impl Store {
     }
     pub fn load(&self, id: &str) -> io::Result<Save> {
         let save: Save = read(&self.world_path(id))?;
-        if !matches!(save.version, 1..=3) {
+        if !matches!(save.version, 1..=4) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Неизвестная версия мира",

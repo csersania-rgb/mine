@@ -43,7 +43,7 @@ impl Geology {
             facies,
         }
     }
-    pub fn rock(self, seed: u32, p: IVec3, surface: i32) -> Block {
+    pub fn rock(self, seed: u32, p: IVec3, surface: i32, mainland: bool) -> Block {
         use Block::*;
         let depth = surface - p.y;
         let layer = (p.y + self.offset).rem_euclid(112);
@@ -115,6 +115,17 @@ impl Geology {
             p.x / 24,
             p.z / 24,
         );
+        if mainland && depth < 8 && !body.is_multiple_of(9) {
+            return host;
+        }
+        if mainland
+            && depth > 2
+            && depth < 36
+            && matches!(self.province, Province::Granite | Province::Craton)
+            && layer < 12
+        {
+            return Stone;
+        }
         let dx = (p.x % 24 - 7 - (body % 10) as i32) as f32 / 6.5;
         let dz = (p.z % 24 - 7 - ((body >> 5) % 10) as i32) as f32 / 4.5;
         let dy = (y.rem_euclid(12) - 5) as f32 / 2.4;

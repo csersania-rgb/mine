@@ -9,7 +9,7 @@ float lit(vec2 offset) {
 }
 uniform vec3 Eye;
 uniform float RiverTime;
-uniform float Distance;
+uniform float Distance;uniform float Cutout;uniform float Day;
 uniform vec3 Mist;
 varying highp vec2 uv;
 varying lowp vec4 tint;
@@ -20,7 +20,8 @@ void main() {
     vec4 sampleColor=texture2D(Texture,uv);
     // Filter distant surfaces with the prefiltered miniatures in the last atlas cell.
     vec4 filtered = texture2D(Texture, (vec2(896.5)+floor(uv*8.0)*16.0+fract(uv*8.0)*15.0)/1024.0);
-    if(mix(sampleColor.a,filtered.a,smoothstep(6.0,32.0,dist))<0.45)discard;
+    vec2 tile=floor(uv*8.);float id=tile.y*8.+tile.x;
+    if((Cutout>.5 || (id!=7. && id!=55.)) && mix(sampleColor.a,filtered.a,smoothstep(6.0,32.0,dist))<0.45)discard;
     vec3 texel=mix(filtered.rgb,sampleColor.rgb,sampleColor.a);
     vec3 col = mix(texel, filtered.rgb, smoothstep(16.0, 70.0, dist)*0.90) * tint.rgb;
     if (stream > 0.0) {
@@ -36,5 +37,5 @@ void main() {
     }
     float haze = smoothstep(12.0, Distance * 1.45, dist) * 0.55;
     haze = max(haze, smoothstep(Distance * 0.74, Distance, dist));
-    gl_FragColor = vec4(mix(col, Mist, haze), 1.0);
+    gl_FragColor = vec4(mix(col, Mist, haze)*mix(vec3(.13,.17,.26),vec3(1.),Day), 1.0);
 }

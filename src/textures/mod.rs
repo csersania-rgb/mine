@@ -18,3 +18,27 @@ pub fn uv(tile: usize) -> [Vec2; 4] {
     let hi = (cell + Vec2::splat(127.5)) / 1024.0;
     [lo, vec2(hi.x, lo.y), hi, vec2(lo.x, hi.y)]
 }
+
+pub fn average_albedo() -> &'static [[u8; 3]; 63] {
+    static COLORS: std::sync::OnceLock<[[u8; 3]; 63]> = std::sync::OnceLock::new();
+    COLORS.get_or_init(|| {
+        let atlas = Image::from_file_with_format(
+            include_bytes!("../../assets/textures/terrain.png"),
+            Some(ImageFormat::Png),
+        )
+        .expect("terrain atlas");
+        std::array::from_fn(|i| {
+            let mut sum = [0u32; 3];
+            for dy in 0..16 {
+                for dx in 0..16 {
+                    let x = 896 + (i % 8) * 16 + dx;
+                    let y = 896 + (i / 8) * 16 + dy;
+                    for (j, channel) in sum.iter_mut().enumerate() {
+                        *channel += atlas.bytes[(y * 1024 + x) * 4 + j] as u32;
+                    }
+                }
+            }
+            sum.map(|c| (c / 256) as u8)
+        })
+    })
+}

@@ -35,7 +35,14 @@ impl Target {
         } else {
             attachment(gl::RGBA16F, gl::COLOR_ATTACHMENT0)
         };
-        let depth = depth.then(|| attachment(gl::DEPTH_COMPONENT24, gl::DEPTH_ATTACHMENT));
+        let depth = depth.then(|| {
+            let tex = attachment(gl::DEPTH_COMPONENT24, gl::DEPTH_ATTACHMENT);
+            if samples == 1 {
+                gl::TexParameteri(kind, gl::TEXTURE_MIN_FILTER, gl::NEAREST as _);
+                gl::TexParameteri(kind, gl::TEXTURE_MAG_FILTER, gl::NEAREST as _);
+            }
+            tex
+        });
         assert_eq!(
             gl::CheckFramebufferStatus(gl::FRAMEBUFFER),
             gl::FRAMEBUFFER_COMPLETE
@@ -70,6 +77,7 @@ pub struct Frames {
     pub size: (i32, i32, i32, i32, i32),
     pub scene: Target,
     pub multi: Option<Target>,
+    pub clouds: Target,
     pub post: Target,
     pub aux: Target,
     pub weight: Target,
@@ -83,6 +91,7 @@ impl Frames {
             size,
             scene: Target::new(w, h, true, 1),
             multi: (s > 1).then(|| Target::new(w, h, true, s)),
+            clouds: Target::new((w / 4).max(1), (h / 4).max(1), false, 1),
             post: Target::new(w, h, false, 1),
             aux: Target::new(w, h, false, 1),
             weight: Target::new(w, h, false, 1),

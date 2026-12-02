@@ -2,7 +2,27 @@
 layout(binding=4) uniform sampler2D Scene;
 layout(binding=5) uniform sampler2D Depth;
 layout(binding=6) uniform sampler2DShadow ShadowMap;
-uniform mat4 Inv,Light;uniform vec3 Eye,Origin;uniform int Dof;uniform float Range;
+uniform float Day;uniform vec3 Sun;uniform mat4 Inv,Light;uniform vec3 Eye,Origin;uniform int Dof;uniform float Range;
+layout(binding=11) uniform sampler3D WeatherNoise;
+layout(binding=12) uniform sampler2D Clouds;
+uniform vec3 Solar;
+vec3 skyColor(vec3 d){
+ float mu=max(0.,dot(d,Sun));
+ vec3 sky=mix(vec3(.24,.46,.74),vec3(.76,.82,.84),exp(-max(d.y,0.)*3.2))*mix(vec3(.034,.048,.11),vec3(1.),Day);
+ sky+=vec3(1.,.77,.48)*pow(max(dot(Solar,d),0.),48.)*.17;
+ vec3 side=normalize(cross(Sun,vec3(0,1,0)));
+ vec2 disc=vec2(dot(d,side),dot(d,cross(side,Sun)))/.018;
+ float r=length(disc), aa=max(fwidth(r),.002);
+ if(mu>.99 && r<1.+aa){
+    float limb=sqrt(max(0.,1.-r*r));
+    float maria=textureLod(WeatherNoise,vec3(disc*.065+.4,.37),0.).r;
+    float craters=textureLod(WeatherNoise,vec3(disc*.4+.64,.79),0.).r;
+    vec3 surface=Solar.y>0.?vec3(1.5,1.32,1.04)*(.75+.25*limb):
+        vec3(.80,.85,.92)*(.48+.4*maria+.12*craters)*(.48+.52*limb);
+    sky=mix(sky,surface,1.-smoothstep(1.-aa,1.+aa,r));
+ }
+ return sky;
+}
 in vec2 uv;out vec4 color;
 vec3 point(vec2 q){vec4 p=Inv*vec4(q*2.-1.,texture(Depth,q).r*2.-1.,1.);return p.xyz/p.w;}
 void main(){
@@ -19,17 +39,26 @@ void main(){
  base=mix(base,blur/max(weights,0.01),smoothstep(.2,1.4,radius))+bloom*.035;
  // Integrate near-field height fog along the view ray. Sun visibility at each
  // sample gives shafts behind trees and ridges. Analytic extinction beyond it.
- float len=min(dist,90.),phase=.18+.82*pow(max(dot(direction,normalize(vec3(-.48,.82,-.56))),0.),8.);
+ float len=min(dist,90.),phase=.18+.82*pow(max(dot(direction,Sun),0.),8.);
  float trans=1.;vec3 scattered=vec3(0);
- for(int i=0;i<8;i++){
-    vec3 s=Eye+direction*(float(i)+.5)*len/8.;
-    float density=.0028*exp(-max(Origin.y+s.y-10.,0.)/64.);
-    float stepT=exp(-density*len/8.);
+ int steps=clamp(int(ceil(len/8.)),1,8);
+ float spacing=len/float(steps);
+ for(int i=0;i<steps;i++){
+    vec3 s=Eye+direction*(float(i)+.5)*spacing;
+    float density=mix(.00035,.0028,Day)*exp(-max(Origin.y+s.y-10.,0.)/64.);
+    float stepT=exp(-density*spacing);
     vec3 q=(Light*vec4(s,1.)).xyz*.5+.5;
     float light=1.;if(all(greaterThan(q,vec3(0)))&&all(lessThan(q,vec3(1))))light=texture(ShadowMap,vec3(q.xy,q.z-.001));
     scattered+=trans*(1.-stepT)*(vec3(.51,.64,.75)+vec3(.98,.80,.51)*phase*light);trans*=stepT;
  }
+ bool background=texture(Depth,uv).r>=1.;
+ if(background)base=skyColor(direction);
  vec3 fogged=base*trans+scattered;
  float farFog=1.-exp(-max(dist-len,0.)*.00016);
- color=vec4(mix(fogged,vec3(.72,.79,.83),farFog*.91),1.);
+ vec3 groundColor=mix(fogged,vec3(.72,.79,.83)*mix(.12,1.,Day),background?0.:farFog*.91);
+ vec4 cloud=texture(Clouds,uv);
+ float vertical=abs(direction.y)>.0001?direction.y:(direction.y<0.?-.0001:.0001);
+ float first=min((310.-Origin.y-Eye.y)/vertical,(450.-Origin.y-Eye.y)/vertical);
+ if(background || length(p-Eye)>max(first,0.))groundColor=groundColor*(1.-cloud.a)+cloud.rgb;
+ color=vec4(groundColor,1.);
 }

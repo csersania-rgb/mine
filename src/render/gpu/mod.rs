@@ -4,6 +4,7 @@ mod dlss;
 mod effects;
 mod glutil;
 mod materials;
+mod shadows;
 mod targets;
 use self::{batch::Batch, effects::Effects, glutil::*, materials::Materials, targets::*};
 use super::{mesh::Terrain, packed, View};
@@ -31,11 +32,14 @@ struct Pipeline {
     depth: Program,
     cull: Program,
     sky: Program,
+    cloud_noise: Texture,
     effects: Effects,
     batch: Batch,
     model: Buffer,
     materials: Materials,
-    shadow: Target,
+    shadow: shadows::Cascade,
+    distant_shadow: shadows::Cascade,
+    moving_shadow: Target,
     frames: Option<Frames>,
     frame: usize,
     prev: Mat4,
@@ -121,17 +125,39 @@ impl Pipeline {
         let depth = make(include_str!("depth.frag"))?;
         let cull = Program::new(&[(gl::COMPUTE_SHADER, include_str!("cull.comp"))])?;
         let sky = effects::screen(include_str!("sky.frag"))?;
+        let cloud_noise = Texture::new();
+        cloud_noise.bind(11, gl::TEXTURE_3D);
+        let mut state = 1928u32;
+        let density: Vec<u8> = (0..64 * 64 * 64)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state >> 24) as u8
+            })
+            .collect();
+        gl::TexStorage3D(gl::TEXTURE_3D, 1, gl::R8, 64, 64, 64);
+        gl::TexSubImage3D(
+            gl::TEXTURE_3D,
+            0,
+            0,
+            0,
+            0,
+            64,
+            64,
+            64,
+            gl::RED,
+            gl::UNSIGNED_BYTE,
+            density.as_ptr().cast(),
+        );
+        gl::TexParameteri(gl::TEXTURE_3D, gl::TEXTURE_MIN_FILTER, gl::LINEAR as _);
+        gl::TexParameteri(gl::TEXTURE_3D, gl::TEXTURE_MAG_FILTER, gl::LINEAR as _);
         let effects = Effects::new()?;
         let mut vao = 0;
         gl::GenVertexArrays(1, &mut vao);
-        let shadow = Target::new(3072, 3072, true, 0);
-        let tex = shadow.depth.as_ref().unwrap();
-        tex.bind(6, gl::TEXTURE_2D);
-        gl::TexParameteri(
-            gl::TEXTURE_2D,
-            gl::TEXTURE_COMPARE_MODE,
-            gl::COMPARE_REF_TO_TEXTURE as _,
-        );
+        let shadow = shadows::Cascade::new(4096, 160.);
+        let distant_shadow = shadows::Cascade::new(2048, 512.);
+        let moving_shadow = shadows::depth_target(384);
         let mut timers = [0; 4];
         gl::GenQueries(4, timers.as_mut_ptr());
         let device = CStr::from_ptr(gl::GetString(gl::RENDERER).cast())
@@ -145,11 +171,14 @@ impl Pipeline {
             depth,
             cull,
             sky,
+            cloud_noise,
             effects,
             batch: Batch::new(),
             model: Buffer::new(),
             materials: Materials::new(),
             shadow,
+            distant_shadow,
+            moving_shadow,
             frames: None,
             prev: Mat4::IDENTITY,
             prev_origin: Vec3::ZERO,
@@ -248,15 +277,10 @@ impl Pipeline {
             let f = self.frames.as_ref().unwrap();
             let origin = v.eye.floor();
             let eye = v.eye - origin;
-            let sun = vec3(-0.48, 0.82, -0.56).normalize();
-            let right = Vec3::Y.cross(sun).normalize();
-            let up = sun.cross(right);
-            let target = v.eye + v.forward * 22.;
-            let snap = |v: f32| (v * 16.).round() / 16. - v;
-            let focus =
-                target - origin + right * snap(target.dot(right)) + up * snap(target.dot(up));
-            let light = Mat4::orthographic_rh_gl(-96., 96., -96., 96., 0.1, 640.)
-                * Mat4::look_at_rh(focus + sun * 320., focus, Vec3::Y);
+            let phase = world.time as f32 / 24000. * std::f32::consts::TAU;
+            let day = ((phase.sin() + 0.12) * 2.4).clamp(0., 1.);
+            let solar = super::solar_direction(world.time);
+            let sun = super::light_direction(world.time);
             let jitter = if dlss || s.aa == Aa::Taa {
                 let halton = |mut n: usize, base: usize| {
                     let mut x = 0.;
@@ -280,25 +304,32 @@ impl Pipeline {
                 v.fov.to_radians(),
                 ow as f32 / oh as f32,
                 0.08,
-                v.distance.max(256.) * 1.35,
+                (v.distance * 1.35).hypot((v.eye.y - world.landscape.bottom() as f32).max(400.)),
             ) * Mat4::look_at_rh(eye, eye + v.forward, Vec3::Y);
-            self.batch.sync(terrain);
+            self.batch.sync(terrain, v.eye);
             self.materials.bind(s.anisotropy);
 
             let mut model = Vec::new();
             let mut body = 0;
             if let Some(a) = avatar {
+                model.extend(packed::terrain(std::slice::from_ref(&a.items)));
                 packed::model(&a.legs, &mut model, origin.y);
-                body = model.len();
                 packed::model(&a.body, &mut model, origin.y);
+                body = model.len();
                 packed::model(&a.head, &mut model, origin.y);
                 self.model.data(&model);
             }
+            self.batch.prepare_indices(model.len());
             let draw_model = |len: usize| {
                 if len > 0 {
                     gl::Disable(gl::CULL_FACE);
                     self.model.bind(0);
-                    gl::DrawArrays(gl::TRIANGLES, 0, (len / 4 * 6) as _);
+                    gl::DrawElements(
+                        gl::TRIANGLES,
+                        (len / 4 * 6) as _,
+                        gl::UNSIGNED_INT,
+                        std::ptr::null(),
+                    );
                     gl::Enable(gl::CULL_FACE);
                 }
             };
@@ -308,16 +339,53 @@ impl Pipeline {
             gl::Enable(gl::DEPTH_TEST);
             gl::DepthMask(gl::TRUE);
             gl::DepthFunc(gl::LEQUAL);
+            self.batch.ready.bind(9, gl::TEXTURE_2D);
+            self.cull.use_program();
+            let tree_range = if terrain.horizon.tiles.is_empty() {
+                f32::MAX
+            } else {
+                (world.near as f32 * 0.52).clamp(80., 140.)
+            };
+            self.cull.f(c"TreeRange", tree_range);
+            self.cull.f(c"TerrainRange", v.distance);
+            self.cull.f(c"Near", world.near as f32);
+            self.cull.i(c"ReadyAll", terrain.settled() as i32);
             self.depth.use_program();
+            self.depth.f(c"TreeRange", tree_range);
+            self.depth.i(c"Cutout", world.detailed_leaves as i32);
+            self.depth.f(c"Near", world.near as f32);
             self.depth.v3(c"Eye", eye);
             self.depth.f(c"TerrainRange", v.distance);
-            self.shadow.bind();
+            let key = |step: f32| shadows::Key {
+                anchor: (v.eye / step).round().as_ivec3() * step as i32,
+                time: world.time / 40 * 40,
+                world: terrain.identity,
+                edits: terrain.edit_revision,
+                geometry: terrain.revision ^ terrain.horizon.revision,
+            };
+            let light = self.shadow.update(
+                key(24.),
+                v.eye,
+                &self.batch,
+                (&self.cull, &self.depth),
+                self.frame.is_multiple_of(45),
+            );
+            let far_light = self.distant_shadow.update(
+                key(64.),
+                v.eye,
+                &self.batch,
+                (&self.cull, &self.depth),
+                self.frame.is_multiple_of(91),
+            );
+            let moving_light = shadows::projection(v.eye, origin, sun, 10., 384.);
+            self.moving_shadow.bind();
             gl::Clear(gl::DEPTH_BUFFER_BIT);
-            self.batch
-                .draw(&self.cull, &self.depth, light, v.eye, true, 300.);
+            self.depth.use_program();
+            self.depth.mat(c"VP", moving_light);
+            self.depth.v3(c"Origin", origin);
             draw_model(model.len());
             if s.gi && self.materials.voxelize(world, v.eye, terrain.edit_revision) {
-                self.shadow.depth.as_ref().unwrap().bind(6, gl::TEXTURE_2D);
+                self.shadow.bind(6);
                 self.inject.use_program();
                 self.inject.mat(c"Light", light);
                 self.inject.v3(c"GridLocal", self.materials.grid - origin);
@@ -337,16 +405,25 @@ impl Pipeline {
             }
             let scene = f.multi.as_ref().unwrap_or(&f.scene);
             scene.bind();
-            gl::Clear(gl::DEPTH_BUFFER_BIT);
-            gl::Disable(gl::DEPTH_TEST);
-            self.sky.use_program();
-            self.sky.mat(c"Inv", vp.inverse());
-            self.sky.v3(c"Eye", eye);
-            self.sky.f(c"Clock", get_time() as f32);
-            triangle();
+            gl::ClearColor(0., 0., 0., 1.);
+            gl::Clear(gl::DEPTH_BUFFER_BIT | gl::COLOR_BUFFER_BIT);
+            self.materials.albedo.bind(4, gl::TEXTURE_2D_ARRAY);
             gl::Enable(gl::DEPTH_TEST);
             self.world.use_program();
+            self.world.f(c"TreeRange", tree_range);
             self.world.mat(c"Light", light);
+            self.world.mat(c"FarLight", far_light);
+            self.distant_shadow.bind(8);
+            self.moving_shadow
+                .depth
+                .as_ref()
+                .unwrap()
+                .bind(10, gl::TEXTURE_2D);
+            self.world.mat(c"MovingLight", moving_light);
+            self.world.v3(c"Sun", sun);
+            self.world.f(c"Day", day);
+            self.world.i(c"Cutout", world.detailed_leaves as i32);
+            self.world.f(c"Near", world.near as f32);
             self.world.v3(c"Eye", eye);
             self.world.v3(c"Grid", self.materials.grid);
             self.world.i(c"GI", s.gi as i32);
@@ -354,7 +431,7 @@ impl Pipeline {
                 .v3(c"Hit", hit.map_or(Vec3::splat(-999.), |h| h.cell.as_vec3()));
             self.world.f(c"Range", v.distance);
             self.world.f(c"Clock", get_time() as f32);
-            self.shadow.depth.as_ref().unwrap().bind(6, gl::TEXTURE_2D);
+            self.shadow.bind(6);
             self.batch
                 .draw(&self.cull, &self.world, vp, v.eye, false, v.distance);
             draw_model(if avatar.is_some_and(|a| a.show_head) {
@@ -367,6 +444,19 @@ impl Pipeline {
             if f.multi.is_some() {
                 scene.copy(&f.scene, gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
             }
+            f.scene.depth.as_ref().unwrap().bind(5, gl::TEXTURE_2D);
+            self.cloud_noise.bind(11, gl::TEXTURE_3D);
+            f.clouds.bind();
+            self.sky.use_program();
+            self.sky.v3(c"Origin", origin);
+            self.sky.v3(c"Sun", sun);
+            self.sky.f(c"Day", day);
+            self.sky.mat(c"Inv", vp.inverse());
+            self.sky.v3(c"Eye", eye);
+            self.sky.f(c"Clock", get_time() as f32);
+            self.sky.f(c"Range", v.distance);
+            triangle();
+            f.clouds.color.bind(12, gl::TEXTURE_2D);
             f.post.bind();
             f.scene.color.bind(4, gl::TEXTURE_2D);
             f.scene.depth.as_ref().unwrap().bind(5, gl::TEXTURE_2D);
@@ -376,6 +466,9 @@ impl Pipeline {
             atmos.mat(c"Light", light);
             atmos.v3(c"Eye", eye);
             atmos.v3(c"Origin", origin);
+            atmos.f(c"Day", day);
+            atmos.v3(c"Sun", sun);
+            atmos.v3(c"Solar", solar);
             atmos.i(c"Dof", s.dof as i32);
             atmos.f(c"Range", v.distance);
             triangle();
