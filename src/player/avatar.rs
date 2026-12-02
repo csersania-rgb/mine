@@ -4,6 +4,8 @@ use macroquad::prelude::*;
 
 pub struct Avatar {
     pub items: Mesh,
+    pub selection: Mesh,
+    pub feet: Vec3,
     pub head: Mesh,
     pub body: Mesh,
     pub legs: Mesh,
@@ -210,6 +212,8 @@ impl Avatar {
             0xb97245,
         );
         Self {
+            selection: Builder::new(p).mesh,
+            feet: p.feet,
             items: Builder::new(p).mesh,
             legs,
             body: b.mesh,
@@ -246,7 +250,7 @@ impl Avatar {
         for d in drops {
             let p = Vec3::from_array(d.pos);
             if p.distance_squared(eye) < 64. * 64. {
-                self.box_mesh(p, Vec3::splat(0.14), d.stack.block, WHITE);
+                Self::box_mesh(&mut self.items, p, Vec3::splat(0.14), d.stack.block, WHITE);
             }
         }
         if let Some(p) = grass {
@@ -259,14 +263,20 @@ impl Avatar {
                         c[(along + 2) % 3] = b;
                         let mut rad = Vec3::splat(0.009);
                         rad[along] = 0.5;
-                        self.box_mesh(p.as_vec3() + c, rad, crate::blocks::Block::Chalk, WHITE);
+                        Self::box_mesh(
+                            &mut self.selection,
+                            p.as_vec3() + c,
+                            rad,
+                            crate::blocks::Block::Chalk,
+                            WHITE,
+                        );
                     }
                 }
             }
         }
     }
-    fn box_mesh(&mut self, p: Vec3, r: Vec3, block: crate::blocks::Block, tint: Color) {
-        if self.items.vertices.len() > 65000 {
+    fn box_mesh(mesh: &mut Mesh, p: Vec3, r: Vec3, block: crate::blocks::Block, tint: Color) {
+        if mesh.vertices.len() > 65000 {
             return;
         }
         for axis in 0..3 {
@@ -276,17 +286,14 @@ impl Avatar {
                 let mut a = Vec3::ZERO;
                 a[(axis + 1) % 3] = 1.;
                 let b = n.cross(a);
-                let idx = self.items.vertices.len() as u16;
+                let idx = mesh.vertices.len() as u16;
                 for (corner, uv) in [n - a - b, n + a - b, n + a + b, n - a + b]
                     .into_iter()
                     .zip(crate::textures::uv(block.tile(n.y as i32)))
                 {
-                    self.items
-                        .vertices
-                        .push(Vertex::new2(p + corner * r, uv, tint));
+                    mesh.vertices.push(Vertex::new2(p + corner * r, uv, tint));
                 }
-                self.items
-                    .indices
+                mesh.indices
                     .extend([idx, idx + 1, idx + 2, idx, idx + 2, idx + 3]);
             }
         }

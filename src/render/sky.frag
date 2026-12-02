@@ -26,9 +26,11 @@ void main() {
     col+=vec3(1.,.81,.55)*pow(glow,32.)*.19;
     if(glow>.99 && disc<1.)col=mix(vec3(.81,.84,.90)*(.72+.26*noise(d.xz*480.)),vec3(1.,.94,.77),day);
     float ray=(365.-EyeY)/d.y;
+    float pixelFootprint=abs(ray)*Lens*2./Resolution.y/max(abs(d.y),.001)*.004;
     if(ray>0. && ray*length(d.xz)<Horizon){
         vec2 p=(EyeXZ+ray*d.xz+vec2(Clock,0.))*.004;
-        float cloud=noise(p)*.72+noise(p*2.04)*.28;
+        float cloud=.5+.72*(noise(p)-.5)*(1.-smoothstep(.4,1.4,pixelFootprint))
+                       +.28*(noise(p*2.04)-.5)*(1.-smoothstep(.4,1.4,pixelFootprint*2.04));
         col=mix(col,vec3(.94,.94,.91),smoothstep(.48,.65,cloud)*.7*(1.-smoothstep(.8*Horizon,Horizon,ray*length(d.xz))));
     }
     float a=atan(d.z,d.x);

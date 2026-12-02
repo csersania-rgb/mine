@@ -50,7 +50,6 @@ pub struct Session {
     pub slot: usize,
     pub progress: inventory::Progress,
     pub swing: f32,
-    clock_fraction: f32,
     last_jump: f64,
     pub third_person: bool,
     pub stride: f32,
@@ -65,7 +64,9 @@ impl Session {
             2 => Landscape::Watershed,
             3 => Landscape::Continent,
             4 => Landscape::MainlandV4,
-            5 => Landscape::Mainland,
+            5 => Landscape::MainlandV5,
+            6 => Landscape::MainlandV6,
+            7 => Landscape::Mainland,
             _ => unreachable!("validated save version"),
         };
         let mut world = World::new(landscape, save.seed, save.edits);
@@ -97,7 +98,6 @@ impl Session {
             slot: save.slot % 9,
             progress: save.progress,
             swing: 0.,
-            clock_fraction: 0.,
             last_jump: -10.,
             third_person: false,
             stride: 0.,
@@ -114,7 +114,9 @@ impl Session {
                     Landscape::Watershed => 2,
                     Landscape::Continent => 3,
                     Landscape::MainlandV4 => 4,
-                    Landscape::Mainland => 5,
+                    Landscape::MainlandV5 => 5,
+                    Landscape::MainlandV6 => 6,
+                    Landscape::Mainland => 7,
                 },
                 name: self.name.clone(),
                 seed: self.seed,
@@ -158,7 +160,7 @@ impl Session {
                 };
                 if let Some(n) = time {
                     self.world.time = n;
-                    self.clock_fraction = 0.;
+                    self.world.clock_fraction = 0.;
                     format!("Время {n}")
                 } else {
                     "Введите day, night или 0–23999".into()
@@ -180,9 +182,9 @@ impl Session {
         }
     }
     pub fn advance_time(&mut self, elapsed: f32) {
-        self.clock_fraction += elapsed.clamp(0., 1.) * 20.;
-        let ticks = self.clock_fraction as u16;
-        self.clock_fraction -= ticks as f32;
+        self.world.clock_fraction += elapsed.clamp(0., 1.) * 20.;
+        let ticks = self.world.clock_fraction as u16;
+        self.world.clock_fraction -= ticks as f32;
         self.world.time = (self.world.time + ticks) % 24000;
     }
     pub fn toss(&mut self, slot: usize, stack: bool) {

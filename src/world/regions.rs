@@ -7,6 +7,8 @@ use crate::blocks::Block;
 use macroquad::prelude::*;
 use std::collections::HashMap;
 
+mod lakes;
+
 const BASIN: i32 = 2048;
 const START_REGION: IVec2 = IVec2::new(31, 31);
 
@@ -85,8 +87,15 @@ pub struct Column {
 }
 impl Column {
     pub fn at(seed: u32, x: i32, z: i32, landscape: Landscape) -> Self {
+        let mut column = Self::terrain(seed, x, z, landscape);
+        if matches!(landscape, Landscape::MainlandV6 | Landscape::Mainland) {
+            lakes::carve(seed, ivec2(x, z), &mut column);
+        }
+        column
+    }
+    fn terrain(seed: u32, x: i32, z: i32, landscape: Landscape) -> Self {
         let mainland = landscape != Landscape::Continent;
-        let revised = landscape == Landscape::Mainland;
+        let revised = landscape.revised_biomes();
         let region = hash(seed, x.div_euclid(BASIN), z.div_euclid(BASIN));
         let within = ivec2(x.rem_euclid(BASIN), z.rem_euclid(BASIN)).as_vec2();
         let local = basin_basis(region).transpose() * (within - BASIN_CENTER) + BASIN_CENTER;
@@ -202,7 +211,7 @@ impl Column {
             _ => bed,
         };
         // A strip of patchy grass and exposed rock follows each geological contact.
-        let volcanic = if revised && geo.province == Province::Volcanic {
+        let volcanic = if revised && geo.plateau(landscape) {
             ramp(geo.boundary_distance, 0., 125.)
                 * ramp(bed as f32, 54., 118.)
                 * (0.32 + 0.59 * n(737, 145.))
@@ -507,6 +516,25 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn fewer_volcanic_plateaus_across_the_same_seeds() {
+        let mut totals = [0usize; 2];
+        for seed in [41729, 730, 2911] {
+            for i in 0..40000 {
+                let x = (hash(seed, i, 17) % 128000) as i32;
+                let z = (hash(seed, 29, i) % 128000) as i32;
+                for (total, version) in totals
+                    .iter_mut()
+                    .zip([Landscape::MainlandV6, Landscape::Mainland])
+                {
+                    *total += usize::from(Column::at(seed, x, z, version).biome == Biome::Lava);
+                }
+            }
+        }
+        eprintln!("volcanic plateau columns v6 / v7: {totals:?}");
+        assert!(totals[1] > totals[0] / 5 && totals[1] < totals[0] / 2);
+    }
+
     #[test]
     fn mainland_water_and_deposit_coverage() {
         // Sample the same world coordinates in the old and current generators.

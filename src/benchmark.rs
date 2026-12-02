@@ -124,6 +124,10 @@ pub async fn run() {
     let mut pacing = crate::FramePacer::default();
     let mut times = Vec::new();
     let mut profile = Vec::new();
+    let start_time = option("--start-time")
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(6000)
+        % 24000;
     let mut frame = -1;
     while frame < 360 {
         let started = Instant::now();
@@ -170,7 +174,11 @@ pub async fn run() {
                 (player.eye(), forward)
             };
         if let Some(time) = option("--time").and_then(|v| v.parse::<u16>().ok()) {
-            world.time = time % 24000
+            world.time = time % 24000;
+        } else {
+            // Advance daylight on the repeatable 60 Hz route, including shadow rebuilds.
+            world.time = (start_time + (tick / 3.) as u16) % 24000;
+            world.clock_fraction = (tick / 3.).fract();
         }
 
         let pre = started.elapsed().as_secs_f32() * 1000.;

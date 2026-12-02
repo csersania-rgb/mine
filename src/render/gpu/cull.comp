@@ -47,10 +47,10 @@ void main(){
         }
     }
     float nearDist=length(clamp(Eye.xz,low.xz,high.xz)-Eye.xz);
-    uint vertexCount=nearDist>48.?c.draw.w:c.draw.x;
+    uint vertexCount=(nearDist>48. || Shadow==2)?c.draw.w:c.draw.x;
     if(c.bounds.w < -512.){
         bool boundary=nearDist<Near+14. && (ReadyAll==0 || farthest>Near-14.);
-        vertexCount=boundary?c.draw.x:c.draw.w;
+        vertexCount=boundary && Shadow==0?c.draw.x:c.draw.w;
     }
     if(c.vertical.w>.5 && distance((low.xz+high.xz)*.5,Eye.xz)>TreeRange)vertexCount=uint(c.vertical.z);
     if(Shadow==0){

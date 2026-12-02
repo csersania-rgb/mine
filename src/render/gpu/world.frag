@@ -4,6 +4,7 @@ layout(binding=4) uniform sampler2DArray Albedo;
 layout(binding=5) uniform sampler2DArray Detail;
 layout(binding=6) uniform sampler2DShadow ShadowMap;
 layout(binding=7) uniform sampler3D Radiance;
+in vec2 groundNormalXZ;
 in vec3 local;in vec2 uv;in vec4 tint;flat in int tile;flat in int face;
 flat in uint edges;flat in int rotation;
 uniform float Near,Day;uniform int Cutout;uniform vec3 Sun;
@@ -12,19 +13,29 @@ layout(binding=10) uniform sampler2DShadow MovingMap;uniform mat4 MovingLight;un
 uniform float Range,Clock;uniform int GI;
 out vec4 color;
 #define sun Sun
-float sunlight(vec3 p){
-    vec3 q=(Light*vec4(p,1)).xyz*0.5+0.5;
-    vec3 f=(FarLight*vec4(p,1.)).xyz*.5+.5;
-    float farShadow=1.;
-    if(all(greaterThan(f,vec3(.002))) && all(lessThan(f,vec3(.998))))
-        farShadow=mix(texture(FarMap,vec3(f.xy,f.z-.00035)),1.,smoothstep(.43,.5,max(abs(f.x-.5),abs(f.y-.5))));
-    if(any(lessThan(q,vec3(0)))||any(greaterThan(q,vec3(1))))return farShadow;
+float farVisibility(sampler2DShadow depth, mat4 projection, vec3 p) {
+    vec3 q=(projection*vec4(p,1)).xyz*.5+.5;
+    if(any(lessThan(q,vec3(.002))) || any(greaterThan(q,vec3(.998)))) return 1.;
+    float edge=smoothstep(.43,.5,max(abs(q.x-.5),abs(q.y-.5)));
+    return mix(texture(depth,vec3(q.xy,q.z-.00004)),1.,edge);
+}
+vec2 nearVisibility(sampler2DShadow depth, mat4 projection, vec3 p) {
+    vec3 q=(projection*vec4(p,1)).xyz*.5+.5;
+    if(any(lessThan(q,vec3(0))) || any(greaterThan(q,vec3(1)))) return vec2(0.,1.);
     float sum=0.;
     for(int i=0;i<4;i++){
-        vec2 o=(vec2(i&1,i>>1)-.5)*1.45/vec2(textureSize(ShadowMap,0));
-        sum+=texture(ShadowMap,vec3(q.xy+o,q.z-.00023));
+        vec2 o=(vec2(i&1,i>>1)-.5)*1.45/vec2(textureSize(depth,0));
+        sum+=texture(depth,vec3(q.xy+o,q.z-.000008));
     }
-    return mix(sum*.25,farShadow,smoothstep(.45,.5,max(abs(q.x-.5),abs(q.y-.5))));
+    float edge=smoothstep(.45,.5,max(abs(q.x-.5),abs(q.y-.5)));
+    return vec2(sum*.25*(1.-edge),edge);
+}
+float horizonStrength(){ return smoothstep(.005,.085,Sun.y); }
+float sunlight(vec3 p){
+    vec2 near=nearVisibility(ShadowMap,Light,p);
+    if(near.y==0.) return near.x;
+    float far=farVisibility(FarMap,FarLight,p);
+    return near.x+near.y*far;
 }
 vec4 cone(vec3 pos,vec3 direction){
     vec4 sum=vec4(0);float d=1.5;
@@ -45,7 +56,7 @@ bool nativeAt(vec2 p){
     return distance(center,Origin.xz+Eye.xz)<=radius && ready>.1;
 }
 bool hidePatch(vec2 p){
-    if(face==7 || face==13 || face==14)return nativeAt(p);
+    if(face==7 || face==13 || face==14 || face==15)return nativeAt(p);
     if(face>=9 && face<=12){
         const vec2 outward[4]=vec2[](vec2(0,-1),vec2(1,0),vec2(0,1),vec2(-1,0));
         vec2 side=outward[face-9]*.125;
@@ -66,10 +77,13 @@ void main(){
     float horizontal=length((local-Eye).xz);
     if(horizontal>Range || hidePatch(pos.xz))discard;
     vec3 flatNormal=normalize(cross(dFdx(local),dFdy(local)));
+    if(face==7 || face==13) {
+        flatNormal=normalize(vec3(groundNormalXZ.x,sqrt(max(1.-dot(groundNormalXZ,groundNormalXZ),.00001)),groundNormalXZ.y));
+    }
     if(face==13){
         vec3 soil=textureLod(Albedo,vec3(.5,.5,1.),7.).rgb*.76;
         vec3 ground=mix(tint.rgb,soil,turfSide(flatNormal,view)*tint.a);
-        ground*=diffuseLight(max(dot(flatNormal,Sun),0.)*sunlight(local));
+        ground*=diffuseLight(max(dot(flatNormal,Sun),0.)*sunlight(local)*horizonStrength());
         vec3 horizon=mix(ground,vec3(.76,.82,.84),smoothstep(.74*Range,Range,horizontal));
         color=vec4(horizon*mix(vec3(.13,.17,.26),vec3(1.),Day),1.);
         return;
@@ -115,9 +129,11 @@ void main(){
     float G=nv/(nv*(1.-k)+k)*nl/(nl*(1.-k)+k);
     vec3 F=mix(vec3(.04),albedo,metal);F+=(1.-F)*pow(1.-max(dot(h,view),0.),5.);
     float shadow=sunlight(local);
-    if(dist<22.){vec3 m=(MovingLight*vec4(local,1)).xyz*.5+.5;if(all(greaterThan(m,vec3(0)))&&all(lessThan(m,vec3(1))))shadow=min(shadow,texture(MovingMap,vec3(m.xy,m.z-.00008)));}
-    vec3 lit=albedo*diffuseLight(nl*shadow*(1.-metal))+
-             F*D*G/(4.*nv+.001)*shadow;
+    if(dist<22.){vec3 m=(MovingLight*vec4(local,1)).xyz*.5+.5;if(all(greaterThan(m,vec3(0)))&&all(lessThan(m,vec3(1))))shadow=min(shadow,texture(MovingMap,vec3(m.xy,m.z-.0009)));}
+    float strength=horizonStrength();
+    shadow=mix(1.,shadow,strength);
+    vec3 lit=albedo*diffuseLight(nl*strength*shadow*(1.-metal))+
+             F*D*G/(4.*nv+.001)*shadow*strength;
     if(GI!=0 && !model && !water && !leaf && dist<29.){
         vec3 start=pos+n*.9;
         vec4 indirect=(cone(start,normalize(n+t*.6))+cone(start,normalize(n-t*.6))+cone(start,normalize(n+b*.6)))/3.;
@@ -126,7 +142,7 @@ void main(){
     if(leaf){
         float wrap=.36+.64*max(0.,dot(n,sun));
         float through=max(0.,dot(-view,sun));
-        lit=albedo*(vec3(.57,.61,.54)+vec3(.58,.64,.37)*(wrap+.28*through)*(.24+.76*shadow));
+        lit=albedo*(vec3(.57,.61,.54)+vec3(.58,.64,.37)*(wrap+.28*through)*(.24+.76*shadow)*strength);
     }
     if(water) {
         float fresnel=pow(1.-clamp(dot(view,normalize(vec3(n.x*.3,1.,n.z*.3))),0.,1.),3.);

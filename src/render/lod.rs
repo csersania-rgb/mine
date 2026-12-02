@@ -177,6 +177,26 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
             )
         })
         .collect();
+    // Central differences cross patch borders as well as interior grid edges.
+    let height = |i: i32, j: i32| {
+        if (0..row).contains(&i) && (0..row).contains(&j) {
+            samples[(j * row + i) as usize].0.y
+        } else {
+            let (h, b) = world.overview(ivec2(x + i * step, z + j * step));
+            h as f32 + if b.liquid() { 0.88 } else { 1. }
+        }
+    };
+    let normals: Vec<_> = (0..row * row)
+        .map(|k| {
+            let (i, j) = (k % row, k / row);
+            vec3(
+                height(i - 1, j) - height(i + 1, j),
+                2. * step as f32,
+                height(i, j - 1) - height(i, j + 1),
+            )
+            .normalize()
+        })
+        .collect();
     let mut packed = Vec::new();
     let mut stitches = Vec::new();
     let mut fallback = Mesh {
@@ -214,7 +234,9 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
                 // Interpolate the turf coverage along with the material colour.
                 [r, g, b, filtered.w.round() as u8]
             } else {
-                let [r, g, b] = (climate * shade as f32).to_array().map(|v| v as u8);
+                let [r, g, b] = (climate * if face == 7 { 240. } else { shade as f32 })
+                    .to_array()
+                    .map(|v| v as u8);
                 [r, g, b, 255]
             };
             let destination = if (9..=12).contains(&face) {
@@ -222,7 +244,13 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
             } else {
                 &mut packed
             };
-            destination.push(Vertex::new(p, tile, face, uv * repeat, tint));
+            let mut vertex = Vertex::new(p, tile, face, uv * repeat, tint);
+            if matches!(face, 7 | 13) {
+                let normal = normals[(j * row + i) as usize];
+                let encode = |n: f32| ((n * 0.5 + 0.5) * 65535.).round() as u32;
+                vertex.0[5] = encode(normal.x) | (encode(normal.z) << 16);
+            }
+            destination.push(vertex);
             if !super::gpu::active() {
                 let [r, g, b] = (color * (shade as f32 / 255.)).to_array().map(|v| v as u8);
                 let color = Color::from_rgba(r, g, b, 255);
@@ -306,7 +334,7 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
                     let a = points[edge];
                     let b = points[(edge + 1) % 4];
                     let drop = Vec3::Y * step as f32 * 2.;
-                    quad([b, a, a - drop, b - drop], samples[k as usize].1, 7);
+                    quad([b, a, a - drop, b - drop], samples[k as usize].1, 15);
                 }
             }
         }

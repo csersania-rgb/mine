@@ -5,10 +5,11 @@ uniform sampler2D ShadowMap;
 varying highp vec3 shadowCoord;
 float lit(vec2 offset) {
     vec2 depth=texture2D(ShadowMap,shadowCoord.xy+offset/2048.0).rg;
-    return step(shadowCoord.z-0.0011,depth.x+depth.y/255.0);
+    return step(shadowCoord.z-0.00018,depth.x+depth.y/255.0);
 }
 uniform vec3 Eye;
 uniform float RiverTime;
+uniform float LightHeight;
 uniform float Distance;uniform float Cutout;uniform float Day;
 uniform vec3 Mist;
 varying highp vec2 uv;
@@ -33,7 +34,7 @@ void main() {
     if(all(greaterThan(shadowCoord,vec3(0.002))) && all(lessThan(shadowCoord,vec3(0.998)))) {
         float sun=(lit(vec2(-0.65,-0.65))+lit(vec2(0.65,-0.65))+lit(vec2(-0.65,0.65))+lit(vec2(0.65,0.65)))*0.25;
         float edge=max(abs(shadowCoord.x-0.5),abs(shadowCoord.y-0.5));
-        col*=mix(vec3(0.60,0.66,0.72),vec3(1.0),max(sun,smoothstep(0.43,0.5,edge)));
+        col*=mix(vec3(0.60,0.66,0.72),vec3(1.0),mix(1.,max(sun,smoothstep(0.43,0.5,edge)),smoothstep(.005,.085,LightHeight)));
     }
     float haze = smoothstep(12.0, Distance * 1.45, dist) * 0.55;
     haze = max(haze, smoothstep(Distance * 0.74, Distance, dist));

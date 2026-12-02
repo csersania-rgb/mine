@@ -6,7 +6,13 @@ mod glutil;
 mod materials;
 mod shadows;
 mod targets;
-use self::{batch::Batch, effects::Effects, glutil::*, materials::Materials, targets::*};
+use self::{
+    batch::{Batch, Pass},
+    effects::Effects,
+    glutil::*,
+    materials::Materials,
+    targets::*,
+};
 use super::{mesh::Terrain, packed, View};
 use crate::{
     player::avatar::Avatar,
@@ -136,7 +142,7 @@ impl Pipeline {
                 (state >> 24) as u8
             })
             .collect();
-        gl::TexStorage3D(gl::TEXTURE_3D, 1, gl::R8, 64, 64, 64);
+        gl::TexStorage3D(gl::TEXTURE_3D, 7, gl::R8, 64, 64, 64);
         gl::TexSubImage3D(
             gl::TEXTURE_3D,
             0,
@@ -150,13 +156,18 @@ impl Pipeline {
             gl::UNSIGNED_BYTE,
             density.as_ptr().cast(),
         );
-        gl::TexParameteri(gl::TEXTURE_3D, gl::TEXTURE_MIN_FILTER, gl::LINEAR as _);
+        gl::GenerateMipmap(gl::TEXTURE_3D);
+        gl::TexParameteri(
+            gl::TEXTURE_3D,
+            gl::TEXTURE_MIN_FILTER,
+            gl::LINEAR_MIPMAP_LINEAR as _,
+        );
         gl::TexParameteri(gl::TEXTURE_3D, gl::TEXTURE_MAG_FILTER, gl::LINEAR as _);
         let effects = Effects::new()?;
         let mut vao = 0;
         gl::GenVertexArrays(1, &mut vao);
-        let shadow = shadows::Cascade::new(4096, 160.);
-        let distant_shadow = shadows::Cascade::new(2048, 512.);
+        let shadow = shadows::Cascade::new(2048, 58., Pass::NearShadow);
+        let distant_shadow = shadows::Cascade::new(2048, 512., Pass::FarShadow);
         let moving_shadow = shadows::depth_target(384);
         let mut timers = [0; 4];
         gl::GenQueries(4, timers.as_mut_ptr());
@@ -277,10 +288,10 @@ impl Pipeline {
             let f = self.frames.as_ref().unwrap();
             let origin = v.eye.floor();
             let eye = v.eye - origin;
-            let phase = world.time as f32 / 24000. * std::f32::consts::TAU;
+            let phase = world.light_time() / 24000. * std::f32::consts::TAU;
             let day = ((phase.sin() + 0.12) * 2.4).clamp(0., 1.);
-            let solar = super::solar_direction(world.time);
-            let sun = super::light_direction(world.time);
+            let solar = super::solar_direction(world.light_time());
+            let sun = super::light_direction(world.light_time());
             let jitter = if dlss || s.aa == Aa::Taa {
                 let halton = |mut n: usize, base: usize| {
                     let mut x = 0.;
@@ -311,16 +322,19 @@ impl Pipeline {
 
             let mut model = Vec::new();
             let mut body = 0;
+            let mut casters = 0;
             if let Some(a) = avatar {
                 model.extend(packed::terrain(std::slice::from_ref(&a.items)));
                 packed::model(&a.legs, &mut model, origin.y);
                 packed::model(&a.body, &mut model, origin.y);
                 body = model.len();
                 packed::model(&a.head, &mut model, origin.y);
+                casters = model.len();
+                model.extend(packed::terrain(std::slice::from_ref(&a.selection)));
                 self.model.data(&model);
             }
             self.batch.prepare_indices(model.len());
-            let draw_model = |len: usize| {
+            let draw_model = |first: usize, len: usize| {
                 if len > 0 {
                     gl::Disable(gl::CULL_FACE);
                     self.model.bind(0);
@@ -328,7 +342,7 @@ impl Pipeline {
                         gl::TRIANGLES,
                         (len / 4 * 6) as _,
                         gl::UNSIGNED_INT,
-                        std::ptr::null(),
+                        (first / 4 * 6 * size_of::<u32>()) as *const _,
                     );
                     gl::Enable(gl::CULL_FACE);
                 }
@@ -356,34 +370,21 @@ impl Pipeline {
             self.depth.f(c"Near", world.near as f32);
             self.depth.v3(c"Eye", eye);
             self.depth.f(c"TerrainRange", v.distance);
-            let key = |step: f32| shadows::Key {
-                anchor: (v.eye / step).round().as_ivec3() * step as i32,
-                time: world.time / 40 * 40,
-                world: terrain.identity,
-                edits: terrain.edit_revision,
-                geometry: terrain.revision ^ terrain.horizon.revision,
-            };
-            let light = self.shadow.update(
-                key(24.),
-                v.eye,
-                &self.batch,
-                (&self.cull, &self.depth),
-                self.frame.is_multiple_of(45),
-            );
-            let far_light = self.distant_shadow.update(
-                key(64.),
-                v.eye,
-                &self.batch,
-                (&self.cull, &self.depth),
-                self.frame.is_multiple_of(91),
-            );
-            let moving_light = shadows::projection(v.eye, origin, sun, 10., 384.);
+            let casters_programs = (&self.cull, &self.depth);
+            let light = self
+                .shadow
+                .render(v.eye, sun, &self.batch, casters_programs);
+            let far_light = self
+                .distant_shadow
+                .render(v.eye, sun, &self.batch, casters_programs);
+            let center = avatar.map_or(eye, |a| a.feet - origin + Vec3::Y);
+            let moving_light = shadows::actor_projection(center, sun);
             self.moving_shadow.bind();
             gl::Clear(gl::DEPTH_BUFFER_BIT);
             self.depth.use_program();
             self.depth.mat(c"VP", moving_light);
             self.depth.v3(c"Origin", origin);
-            draw_model(model.len());
+            draw_model(0, casters);
             if s.gi && self.materials.voxelize(world, v.eye, terrain.edit_revision) {
                 self.shadow.bind(6);
                 self.inject.use_program();
@@ -433,12 +434,16 @@ impl Pipeline {
             self.world.f(c"Clock", get_time() as f32);
             self.shadow.bind(6);
             self.batch
-                .draw(&self.cull, &self.world, vp, v.eye, false, v.distance);
-            draw_model(if avatar.is_some_and(|a| a.show_head) {
-                model.len()
-            } else {
-                body
-            });
+                .draw(&self.cull, &self.world, vp, v.eye, Pass::Scene, v.distance);
+            draw_model(
+                0,
+                if avatar.is_some_and(|a| a.show_head) {
+                    casters
+                } else {
+                    body
+                },
+            );
+            draw_model(casters, model.len() - casters);
             gl::Disable(gl::CULL_FACE);
             gl::Disable(gl::DEPTH_TEST);
             if f.multi.is_some() {

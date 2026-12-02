@@ -8,6 +8,12 @@ use std::{
     mem::size_of,
     ptr,
 };
+#[derive(Clone, Copy)]
+pub enum Pass {
+    Scene,
+    NearShadow,
+    FarShadow,
+}
 #[repr(C)]
 struct Descriptor {
     bounds: [f32; 4],
@@ -220,7 +226,7 @@ impl Batch {
         shader: &Program,
         m: Mat4,
         eye: Vec3,
-        shadow: bool,
+        pass: Pass,
         range: f32,
     ) {
         let origin = eye.floor();
@@ -235,7 +241,7 @@ impl Batch {
         cull.v3(c"Origin", origin);
         cull.v3(c"Eye", eye);
         cull.i(c"Count", self.count);
-        cull.i(c"Shadow", shadow as i32);
+        cull.i(c"Shadow", pass as i32);
         cull.f(c"Range", range);
         self.descriptions.bind(1);
         self.commands.bind(2);

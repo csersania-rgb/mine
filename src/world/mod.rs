@@ -24,26 +24,49 @@ pub enum Landscape {
     Watershed,
     Continent,
     MainlandV4,
+    MainlandV5,
+    MainlandV6,
     Mainland,
 }
 
 impl Landscape {
+    pub(super) fn revised_biomes(self) -> bool {
+        matches!(self, Self::MainlandV5 | Self::MainlandV6 | Self::Mainland)
+    }
     pub fn size(self) -> i32 {
         match self {
             Self::Classic => legacy::SIZE,
             Self::Watershed => ISLAND_SIZE,
-            Self::Continent | Self::MainlandV4 | Self::Mainland => 128_000,
+            Self::Continent
+            | Self::MainlandV4
+            | Self::MainlandV5
+            | Self::MainlandV6
+            | Self::Mainland => 128_000,
         }
     }
     pub fn bottom(self) -> i32 {
-        if matches!(self, Self::Continent | Self::Mainland | Self::MainlandV4) {
+        if matches!(
+            self,
+            Self::Continent
+                | Self::MainlandV4
+                | Self::MainlandV5
+                | Self::MainlandV6
+                | Self::Mainland
+        ) {
             -512
         } else {
             0
         }
     }
     pub fn top(self) -> i32 {
-        if matches!(self, Self::Continent | Self::Mainland | Self::MainlandV4) {
+        if matches!(
+            self,
+            Self::Continent
+                | Self::MainlandV4
+                | Self::MainlandV5
+                | Self::MainlandV6
+                | Self::Mainland
+        ) {
             1536
         } else {
             HEIGHT - 1
@@ -95,6 +118,7 @@ pub struct World {
     seed: u32,
     pub facing: Arc<BTreeMap<u64, u8>>,
     pub time: u16,
+    pub clock_fraction: f32,
     pub detailed_leaves: bool,
     pub near: i32,
     chunks: HashMap<IVec2, Arc<Resident>>,
@@ -106,12 +130,16 @@ impl World {
             landscape,
             seed,
             time: 6000,
+            clock_fraction: 0.,
             near: 192,
             detailed_leaves: true,
             facing: Arc::default(),
             chunks: HashMap::new(),
             edits,
         }
+    }
+    pub fn light_time(&self) -> f32 {
+        self.time as f32 + self.clock_fraction
     }
     pub fn contains_chunk(&self, key: IVec2) -> bool {
         key.min_element() >= 0 && key.max_element() < self.landscape.size() / CHUNK
@@ -138,7 +166,11 @@ impl World {
             return;
         }
         let mut chunk = match self.landscape {
-            Landscape::Continent | Landscape::MainlandV4 | Landscape::Mainland => {
+            Landscape::Continent
+            | Landscape::MainlandV5
+            | Landscape::MainlandV6
+            | Landscape::MainlandV4
+            | Landscape::Mainland => {
                 Resident::Region(regions::Region::new(self.seed, key, self.landscape))
             }
             old => {
@@ -258,7 +290,11 @@ impl World {
             || (p.y == self.landscape.bottom()
                 && !matches!(
                     self.landscape,
-                    Landscape::Continent | Landscape::Mainland | Landscape::MainlandV4
+                    Landscape::Continent
+                        | Landscape::MainlandV5
+                        | Landscape::MainlandV6
+                        | Landscape::Mainland
+                        | Landscape::MainlandV4
                 ))
             || self.get(p) == block
         {
@@ -310,7 +346,11 @@ impl World {
     pub fn tree_anchor(&self, gx: i32, gz: i32) -> Option<(IVec3, i32, bool, u32)> {
         if !matches!(
             self.landscape,
-            Landscape::Continent | Landscape::Mainland | Landscape::MainlandV4
+            Landscape::Continent
+                | Landscape::MainlandV5
+                | Landscape::MainlandV6
+                | Landscape::Mainland
+                | Landscape::MainlandV4
         ) {
             return None;
         }
@@ -321,7 +361,11 @@ impl World {
             return (SEA, Block::Water);
         }
         match self.landscape {
-            Landscape::Continent | Landscape::MainlandV4 | Landscape::Mainland => {
+            Landscape::Continent
+            | Landscape::MainlandV5
+            | Landscape::MainlandV6
+            | Landscape::MainlandV4
+            | Landscape::Mainland => {
                 let c = self
                     .region(p)
                     .map(|r| r.column(p))
@@ -361,9 +405,11 @@ impl World {
     }
     pub fn start_basis(&self) -> Mat2 {
         match self.landscape {
-            Landscape::Continent | Landscape::MainlandV4 | Landscape::Mainland => {
-                regions::start_basis(self.seed)
-            }
+            Landscape::Continent
+            | Landscape::MainlandV5
+            | Landscape::MainlandV6
+            | Landscape::MainlandV4
+            | Landscape::Mainland => regions::start_basis(self.seed),
             _ => Mat2::IDENTITY,
         }
     }
@@ -371,9 +417,11 @@ impl World {
         match self.landscape {
             Landscape::Classic => ivec2(64, 83),
             Landscape::Watershed => generator::start(self.seed),
-            Landscape::Continent | Landscape::MainlandV4 | Landscape::Mainland => {
-                regions::start(self.seed)
-            }
+            Landscape::Continent
+            | Landscape::MainlandV5
+            | Landscape::MainlandV6
+            | Landscape::MainlandV4
+            | Landscape::Mainland => regions::start(self.seed),
         }
     }
     pub fn spawn(&self) -> Vec3 {

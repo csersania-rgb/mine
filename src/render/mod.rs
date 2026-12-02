@@ -85,6 +85,7 @@ impl Renderer {
                 vec![
                     uniform("Cutout", UniformType::Float1),
                     uniform("Day", UniformType::Float1),
+                    uniform("LightHeight", UniformType::Float1),
                     uniform("LightMatrix", UniformType::Mat4),
                     uniform("Origin", UniformType::Float3),
                     uniform("Eye", UniformType::Float3),
@@ -130,8 +131,8 @@ impl Renderer {
         // view-projection by 128k world coordinates loses depth precision.
         let origin = eye.floor();
         let local_eye = eye - origin;
-        let focus = (local_eye + forward * 8.).round();
-        let sun = light_direction(world.time);
+        let focus = avatar.map_or(local_eye, |a| a.feet - origin + Vec3::Y);
+        let sun = light_direction(world.light_time());
         let light = Camera3D {
             position: focus + sun * 220.,
             target: focus,
@@ -162,7 +163,8 @@ impl Renderer {
             "Resolution",
             vec2(screen_width(), screen_height()) * screen_dpi_scale(),
         );
-        self.sky.set_uniform("Solar", solar_direction(world.time));
+        self.sky
+            .set_uniform("Solar", solar_direction(world.light_time()));
         self.sky.set_uniform("EyeY", eye.y);
         self.sky.set_uniform("Horizon", distance);
         self.sky.set_uniform("EyeXZ", eye.xz());
@@ -186,10 +188,11 @@ impl Renderer {
             .set_uniform("Cutout", if world.detailed_leaves { 1.0f32 } else { 0. });
         self.terrain.set_uniform(
             "Day",
-            ((world.time as f32 / 24000. * std::f32::consts::TAU).sin() * 2.4 + 0.288)
+            ((world.light_time() / 24000. * std::f32::consts::TAU).sin() * 2.4 + 0.288)
                 .clamp(0., 1.),
         );
         self.terrain.set_uniform("Origin", origin);
+        self.terrain.set_uniform("LightHeight", sun.y);
         self.terrain.set_uniform("LightMatrix", light.matrix());
         self.terrain
             .set_texture("ShadowMap", self.shadow.texture.clone());
@@ -235,11 +238,11 @@ impl Renderer {
     }
 }
 
-pub fn solar_direction(time: u16) -> Vec3 {
-    let phase = time as f32 * std::f32::consts::TAU / 24000.;
+pub fn solar_direction(time: f32) -> Vec3 {
+    let phase = time * std::f32::consts::TAU / 24000.;
     vec3(phase.cos(), phase.sin() * 0.86, -phase.sin() * 0.51).normalize()
 }
-pub fn light_direction(time: u16) -> Vec3 {
+pub fn light_direction(time: f32) -> Vec3 {
     let solar = solar_direction(time);
     if solar.y >= 0. {
         solar

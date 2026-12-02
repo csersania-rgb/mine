@@ -2,11 +2,15 @@
 layout(local_size_x=4,local_size_y=4,local_size_z=4) in;
 layout(rgba8,binding=0) uniform image3D Voxels;
 layout(binding=6) uniform sampler2DShadow ShadowMap;
+float visibility(sampler2DShadow depth, mat4 projection, vec3 p) {
+ vec3 q=(projection*vec4(p,1.)).xyz*.5+.5;
+ if(any(lessThan(q,vec3(0))) || any(greaterThan(q,vec3(1))))return 1.;
+ return texture(depth,vec3(q.xy,q.z-.001));
+}
 uniform mat4 Light;uniform vec3 GridLocal;
 void main(){
  ivec3 p=ivec3(gl_GlobalInvocationID);vec4 v=imageLoad(Voxels,p);if(v.a==0.)return;
  vec3 surface=GridLocal+vec3(p)+.5+normalize(vec3(-.48,.82,-.56))*.85;
- vec3 q=(Light*vec4(surface,1)).xyz*.5+.5;
- float direct=1.;if(all(greaterThan(q,vec3(0)))&&all(lessThan(q,vec3(1))))direct=texture(ShadowMap,vec3(q.xy,q.z-.001));
+ float direct=visibility(ShadowMap,Light,surface);
  imageStore(Voxels,p,vec4(v.rgb*(vec3(.32,.39,.47)+vec3(.68,.61,.53)*direct),v.a));
 }

@@ -22,9 +22,10 @@ bool hidePatch(vec2 p){
     return false;
 }
 void main(){
- if(hidePatch(local.xz+Origin.xz))discard;
+ // Vertical skirts and seam fillers close the visible mesh only.
+ if(face==15 || (face>=9 && face<=12) || hidePatch(local.xz+Origin.xz))discard;
  if(Cutout!=0 && (tile==7||tile==55)){
     float alpha=texture(Albedo,vec3(uv,tile)).a;
     if(alpha<.59)discard;
  }
- if((tile==56||(Cutout!=0&&(tile==55||tile==7)))&&texture(Albedo,vec3(uv,tile)).a<0.45)discard;}
+}

@@ -51,10 +51,14 @@ impl Geology {
                     .min(gz.fract().min(1. - gz.fract())),
         }
     }
+    pub(super) fn plateau(self, landscape: Landscape) -> bool {
+        self.province == Province::Volcanic
+            && (landscape != Landscape::Mainland || (self.facies / 7).is_multiple_of(3))
+    }
     pub fn rock(self, seed: u32, p: IVec3, surface: i32, landscape: Landscape) -> Block {
         use Block::*;
         let mainland = landscape != Landscape::Continent;
-        let revised = landscape == Landscape::Mainland;
+        let revised = landscape.revised_biomes();
         let depth = surface - p.y;
         let layer = (p.y + self.offset).rem_euclid(112);
         let host = match self.province {

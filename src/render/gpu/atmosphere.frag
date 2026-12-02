@@ -2,6 +2,11 @@
 layout(binding=4) uniform sampler2D Scene;
 layout(binding=5) uniform sampler2D Depth;
 layout(binding=6) uniform sampler2DShadow ShadowMap;
+float visibility(sampler2DShadow depth, mat4 projection, vec3 p) {
+ vec3 q=(projection*vec4(p,1.)).xyz*.5+.5;
+ if(any(lessThan(q,vec3(0))) || any(greaterThan(q,vec3(1))))return 1.;
+ return texture(depth,vec3(q.xy,q.z-.001));
+}
 uniform float Day;uniform vec3 Sun;uniform mat4 Inv,Light;uniform vec3 Eye,Origin;uniform int Dof;uniform float Range;
 layout(binding=11) uniform sampler3D WeatherNoise;
 layout(binding=12) uniform sampler2D Clouds;
@@ -49,9 +54,8 @@ void main(){
     vec3 s=Eye+direction*(float(i)+.5)*spacing;
     float density=mix(.00035,.0028,Day)*exp(-max(Origin.y+s.y-10.,0.)/64.);
     float stepT=exp(-density*spacing);
-    vec3 q=(Light*vec4(s,1.)).xyz*.5+.5;
-    float light=1.;if(all(greaterThan(q,vec3(0)))&&all(lessThan(q,vec3(1))))light=texture(ShadowMap,vec3(q.xy,q.z-.001));
-    scattered+=trans*(1.-stepT)*mix(vec3(.055,.056,.058),vec3(.51,.64,.75)+vec3(.98,.80,.51)*phase*light,Day);trans*=stepT;
+    float light=visibility(ShadowMap,Light,s);
+    scattered+=trans*(1.-stepT)*mix(vec3(.055,.056,.058),vec3(.51,.64,.75)+vec3(.98,.80,.51)*phase*light*smoothstep(.005,.085,Sun.y),Day);trans*=stepT;
  }
  bool background=texture(Depth,uv).r>=1.;
  if(background)base=skyColor(direction);

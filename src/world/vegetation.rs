@@ -24,7 +24,7 @@ pub(super) fn anchor(
     {
         return None;
     }
-    let pine = if landscape == Landscape::Mainland {
+    let pine = if landscape.revised_biomes() {
         (r >> 12) % 100 < u32::from(c.conifer_share)
     } else {
         c.biome == Biome::Taiga || (c.biome == Biome::Woodland && r.is_multiple_of(4))
