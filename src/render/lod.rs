@@ -3,7 +3,7 @@ use super::{
     mesh::ChunkMesh,
     packed::{serial, Vertex},
 };
-use crate::world::World;
+use crate::{blocks::Block, textures, world::World};
 use macroquad::prelude::*;
 use std::collections::{HashMap, HashSet};
 type Key = (i32, i32, i32);
@@ -153,6 +153,7 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
                     p.y as f32,
                 ),
                 b.tile(1) as u8,
+                world.climate(p),
             )
         })
         .collect();
@@ -169,41 +170,39 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
             .cross(points[1] - points[0])
             .normalize_or_zero();
         let shade = ((0.66 + 0.31 * n.dot(vec3(-0.46, 0.8, -0.54)).max(0.)) * 255.) as u8;
+        let repeat = if face == 14 {
+            vec2(points[1].distance(points[0]), points[3].distance(points[0]))
+        } else {
+            Vec2::splat(step as f32)
+        };
         let base = fallback.vertices.len() as u16;
         for (p, uv) in points
             .into_iter()
             .zip([Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y])
         {
+            let i = ((p.x as i32 - x) / step).clamp(0, divisions);
+            let j = ((p.z as i32 - z) / step).clamp(0, divisions);
+            let (_, surface, humidity) = samples[(j * row + i) as usize];
+            let material = if face == 13 { surface } else { tile };
+            let climate = textures::climate_tint(material as usize, humidity);
+            let color = Vec3::from_array(colors[material as usize].map(f32::from)) * climate;
             let tint = if face == 13 {
-                let i = ((p.x as i32 - x) / step).clamp(0, divisions);
-                let j = ((p.z as i32 - z) / step).clamp(0, divisions);
-                let at = |i: i32, j: i32| {
-                    samples[(j.clamp(0, divisions) * row + i.clamp(0, divisions)) as usize]
-                };
-                let gx = (at(i + 1, j).0.y - at(i - 1, j).0.y)
-                    / ((i + 1).min(divisions) - (i - 1).max(0)) as f32;
-                let gz = (at(i, j + 1).0.y - at(i, j - 1).0.y)
-                    / ((j + 1).min(divisions) - (j - 1).max(0)) as f32;
-                let normal = vec3(-gx, step as f32, -gz).normalize();
-                let light = 0.68 + 0.32 * normal.dot(vec3(-0.46, 0.8, -0.54)).max(0.);
-                let [r, g, b] = colors[at(i, j).1 as usize].map(|v| (v as f32 * light) as u8);
-                [r, g, b, 255]
+                let [r, g, b] = color.to_array().map(|v| v as u8);
+                // Interpolate the turf coverage along with the material colour.
+                [r, g, b, if material == 0 { 255 } else { 0 }]
             } else {
-                [shade, shade, shade, 255]
+                let [r, g, b] = (climate * shade as f32).to_array().map(|v| v as u8);
+                [r, g, b, 255]
             };
             let destination = if (9..=12).contains(&face) {
                 &mut stitches
             } else {
                 &mut packed
             };
-            destination.push(Vertex::new(p, tile, face, uv * step as f32, tint));
+            destination.push(Vertex::new(p, tile, face, uv * repeat, tint));
             if !super::gpu::active() {
-                let color = match tile {
-                    9 | 12 => Color::new(0.32, 0.53, 0.51, 1.),
-                    0 | 7 | 14 | 55 => Color::new(0.45, 0.55, 0.31, 1.),
-                    4 => BEIGE,
-                    _ => GRAY,
-                };
+                let [r, g, b] = (color * (shade as f32 / 255.)).to_array().map(|v| v as u8);
+                let color = Color::from_rgba(r, g, b, 255);
                 fallback
                     .vertices
                     .push(macroquad::prelude::Vertex::new2(p, uv, color));
@@ -294,11 +293,11 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
         let stride = (span / 64).max(1) as usize;
         for gz in (z / 8..(z + span) / 8).step_by(stride) {
             for gx in (x / 8..(x + span) / 8).step_by(stride) {
-                let Some((feet, height, pine, _)) = world.tree_anchor(gx, gz) else {
+                let Some((feet, height, pine, variation)) = world.tree_anchor(gx, gz) else {
                     continue;
                 };
-                let u = (feet.x - x) as f32 / step as f32;
-                let v = (feet.z - z) as f32 / step as f32;
+                let u = ((feet.x - x) as f32 + 0.5) / step as f32;
+                let v = ((feet.z - z) as f32 + 0.5) / step as f32;
                 let k = (v as i32 * row + u as i32) as usize;
                 let h0 = samples[k].0.y;
                 let hx = samples[k + 1].0.y;
@@ -310,7 +309,10 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
                 } else {
                     h0 + (hz - h0) * v + (hd - hz) * u
                 };
-                let foot = vec3(feet.x as f32 + 0.5, floor - 0.1, feet.z as f32 + 0.5);
+                let foot = vec3(feet.x as f32 + 0.5, floor, feet.z as f32 + 0.5);
+                // Both the stepped terrain and its interpolated LOD can be visible here.
+                let root_y = (feet.y as f32 - floor).min(0.) - 0.5;
+                let bark = Block::tree_bark(pine, variation).tile(0) as u8;
                 let h = height as f32;
                 let leaf = if pine { 7 } else { 55 };
                 let radius = if pine { 3.7 } else { 4.2 } * (stride as f32).sqrt();
@@ -318,18 +320,39 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
                     let a = i as f32 * std::f32::consts::FRAC_PI_2 + 0.78;
                     foot + vec3(r * a.cos(), y, r * a.sin())
                 };
+                for i in 0..4 {
+                    quad(
+                        [
+                            ring(i + 1, 0.38, h * 0.47),
+                            ring(i, 0.38, h * 0.47),
+                            ring(i, 0.55, root_y),
+                            ring(i + 1, 0.55, root_y),
+                        ],
+                        bark,
+                        14,
+                    );
+                }
                 if span >= 128 {
                     // A compact crown preserves the visible outline of distant trees.
                     for i in 0..4 {
                         let base = ring(i, radius, h * 0.36);
                         let next = ring(i + 1, radius, h * 0.36);
+                        quad(
+                            [
+                                next,
+                                base,
+                                ring(i, 0.38, h * 0.28),
+                                ring(i + 1, 0.38, h * 0.28),
+                            ],
+                            leaf,
+                            14,
+                        );
                         quad([ring(i + 1, 0.2, h), ring(i, 0.2, h), base, next], leaf, 14);
                     }
                     continue;
                 }
                 for i in 0..4 {
                     for (y0, r0, y1, r1, tile) in [
-                        (0., 0.55, h * 0.46, 0.4, 5),
                         (h * 0.35, 0.45, h * 0.46, radius, leaf),
                         (
                             h * 0.46,
@@ -375,5 +398,32 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
         low,
         high,
         batches: vec![fallback],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::Landscape;
+
+    #[test]
+    fn coarse_crowns_have_trunks_reaching_the_terrain() {
+        let world = World::new(Landscape::Mainland, 41729, Default::default());
+        let origin = world.start_column() / 128 * 128;
+        let patch = patch(&world, origin.x, origin.y, 128);
+        let mut trunks = 0;
+        for q in patch.packed.as_chunks::<4>().0 {
+            let word = q[0].0[2];
+            if word >> 24 != 14 || !matches!((word >> 16) & 255, 5 | 54) {
+                continue;
+            }
+            // With a radius of 0.55 the four base corners stay in the stem's voxel.
+            let x = q[2].0[0] as i32 / 128;
+            let z = q[2].0[1] as i32 / 128;
+            let bottom = (q[2].0[2] & 65535) as f32 / 16. - 640.;
+            assert!(bottom <= world.overview(ivec2(x, z)).0 as f32 + 1.);
+            trunks += 1;
+        }
+        assert!(trunks >= 4);
     }
 }

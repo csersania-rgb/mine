@@ -53,18 +53,29 @@ bool hidePatch(vec2 p){
     }
     return false;
 }
+vec3 diffuseLight(float direct){
+    return vec3(.43,.48,.52)+vec3(.64,.58,.49)*direct;
+}
+float turfSide(vec3 normal,vec3 view){
+    // A sloping heightfield represents horizontal turf and vertical soil faces.
+    float side=max(dot(normal.xz,view.xz),0.);
+    return side/max(side+max(normal.y,0.)*max(view.y,.12),.001);
+}
 void main(){
     vec3 pos=local+Origin,view=normalize(Eye-local);float dist=length(local-Eye);
     float horizontal=length((local-Eye).xz);
     if(horizontal>Range || hidePatch(pos.xz))discard;
+    vec3 flatNormal=normalize(cross(dFdx(local),dFdy(local)));
     if(face==13){
-        vec3 horizon=mix(tint.rgb,vec3(.76,.82,.84),smoothstep(.74*Range,Range,horizontal));
+        vec3 soil=textureLod(Albedo,vec3(.5,.5,1.),7.).rgb*.76;
+        vec3 ground=mix(tint.rgb,soil,turfSide(flatNormal,view)*tint.a);
+        ground*=diffuseLight(max(dot(flatNormal,Sun),0.)*sunlight(local));
+        vec3 horizon=mix(ground,vec3(.76,.82,.84),smoothstep(.74*Range,Range,horizontal));
         color=vec4(horizon*mix(vec3(.13,.17,.26),vec3(1.),Day),1.);
         return;
     }
     bool model=tile==255;vec3 coord=vec3(uv,tile);
     vec2 dx=dFdx(uv),dy=dFdy(uv);
-    vec3 flatNormal=normalize(cross(dFdx(local),dFdy(local)));
     if(rotation!=0){
         for(int turn=0;turn<rotation;turn++){coord.xy=vec2(-coord.y,coord.x);dx=vec2(-dx.y,dx.x);dy=vec2(-dy.y,dy.x);}
     }
@@ -86,6 +97,9 @@ void main(){
             }
         }
     }
+    if(face==7 && tile==0){
+        texel.rgb=mix(texel.rgb,textureLod(Albedo,vec3(.5,.5,1.),7.).rgb*.76,turfSide(flatNormal,view));
+    }
     vec3 albedo=texel.rgb*tint.rgb;
     vec3 n=flatNormal;
     vec3 t=abs(n.y)>.8?vec3(1,0,0):normalize(cross(vec3(0,1,0),n));
@@ -102,7 +116,7 @@ void main(){
     vec3 F=mix(vec3(.04),albedo,metal);F+=(1.-F)*pow(1.-max(dot(h,view),0.),5.);
     float shadow=sunlight(local);
     if(dist<22.){vec3 m=(MovingLight*vec4(local,1)).xyz*.5+.5;if(all(greaterThan(m,vec3(0)))&&all(lessThan(m,vec3(1))))shadow=min(shadow,texture(MovingMap,vec3(m.xy,m.z-.00008)));}
-    vec3 lit=albedo*(vec3(.43,.48,.52)+vec3(.64,.58,.49)*nl*shadow*(1.-metal))+
+    vec3 lit=albedo*diffuseLight(nl*shadow*(1.-metal))+
              F*D*G/(4.*nv+.001)*shadow;
     if(GI!=0 && !model && !water && !leaf && dist<29.){
         vec3 start=pos+n*.9;

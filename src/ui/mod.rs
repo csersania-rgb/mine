@@ -56,7 +56,13 @@ pub fn home(ui: &Ui, atlas: &Texture2D) -> Action {
     let x = 58.;
     ui.cube(x + 11., 35., 11., Block::Grass, atlas);
     ui.text("Главное меню", x + 36., 52., 17., CREAM);
-    ui.right("v0.12.4", ui.w - 42., 60., 15., INK);
+    ui.right(
+        concat!("v", env!("CARGO_PKG_VERSION")),
+        ui.w - 42.,
+        60.,
+        15.,
+        INK,
+    );
     let y = (ui.h - 336.) * 0.48;
     ui.wordmark(x, y, 10.);
     ui.text("Воксельная песочница", x + 2., y + 113., 22., CREAM);

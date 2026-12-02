@@ -73,9 +73,15 @@ pub enum Block {
     KnotQuarter,
     KnotSixth,
     PackedSnow,
+    BirchRootHalf,
+    BirchRootQuarter,
+    BirchRootSixth,
+    BirchKnotHalf,
+    BirchKnotQuarter,
+    BirchKnotSixth,
 }
 
-pub const PALETTE: [Block; 62] = [
+pub const PALETTE: [Block; 68] = [
     Block::Grass,
     Block::Dirt,
     Block::Stone,
@@ -138,23 +144,39 @@ pub const PALETTE: [Block; 62] = [
     Block::KnotHalf,
     Block::KnotQuarter,
     Block::KnotSixth,
+    Block::BirchRootHalf,
+    Block::BirchRootQuarter,
+    Block::BirchRootSixth,
+    Block::BirchKnotHalf,
+    Block::BirchKnotQuarter,
+    Block::BirchKnotSixth,
 ];
 
 impl Block {
     pub fn wood_detail(self) -> Option<(bool, f32)> {
         use Block::*;
         Some(match self {
-            RootHalf => (true, 0.5),
-            RootQuarter => (true, 0.25),
-            RootSixth => (true, 1. / 6.),
-            KnotHalf => (false, 0.5),
-            KnotQuarter => (false, 0.25),
-            KnotSixth => (false, 1. / 6.),
+            RootHalf | BirchRootHalf => (true, 0.5),
+            RootQuarter | BirchRootQuarter => (true, 0.25),
+            RootSixth | BirchRootSixth => (true, 1. / 6.),
+            KnotHalf | BirchKnotHalf => (false, 0.5),
+            KnotQuarter | BirchKnotQuarter => (false, 0.25),
+            KnotSixth | BirchKnotSixth => (false, 1. / 6.),
             _ => return None,
         })
     }
     pub fn full_cube(self) -> bool {
         self.solid() && self.wood_detail().is_none()
+    }
+    pub fn tree_bark(pine: bool, variation: u32) -> Self {
+        if !pine && !variation.is_multiple_of(3) {
+            Self::BirchLog
+        } else {
+            Self::Log
+        }
+    }
+    pub fn is_log(self) -> bool {
+        matches!(self.inventory_block(), Self::Log | Self::BirchLog)
     }
     pub fn inventory_block(self) -> Self {
         match self {
@@ -188,6 +210,12 @@ impl Block {
     pub fn name(self) -> &'static str {
         match self {
             Self::LogX | Self::LogZ | Self::BirchX | Self::BirchZ => self.inventory_block().name(),
+            Self::BirchRootHalf => "Толстый корень берёзы",
+            Self::BirchRootQuarter => "Корень берёзы",
+            Self::BirchRootSixth => "Тонкий корень берёзы",
+            Self::BirchKnotHalf => "Толстый сучок берёзы",
+            Self::BirchKnotQuarter => "Сучок берёзы",
+            Self::BirchKnotSixth => "Тонкий сучок берёзы",
             Self::Snow => "Снег",
             Self::PackedSnow => "Слежавшийся снег",
             Self::Cobblestone => "Булыжник",
@@ -317,6 +345,12 @@ impl Block {
             Self::BirchLog => 54,
             Self::OakLeaves => 55,
             Self::TallGrass => 56,
+            Self::BirchRootHalf
+            | Self::BirchRootQuarter
+            | Self::BirchRootSixth
+            | Self::BirchKnotHalf
+            | Self::BirchKnotQuarter
+            | Self::BirchKnotSixth => 54,
             Self::Snow => 60,
             Self::PackedSnow => 62,
             Self::Cobblestone => 61,

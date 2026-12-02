@@ -160,6 +160,8 @@ fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) -> ChunkMes
             if outside.y < world.landscape.bottom()
                 || (detail.is_none()
                     && adjacent.full_cube()
+                    // Terrain faces must survive when neighbouring logs switch to LOD.
+                    && (block.is_log() || !adjacent.is_log())
                     && (!matches!(adjacent, Block::Leaves | Block::OakLeaves)
                         || (!world.detailed_leaves
                             && matches!(block, Block::Leaves | Block::OakLeaves))))
@@ -245,15 +247,7 @@ fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) -> ChunkMes
                 if block.liquid() && corner.y == 1 && !world.get(cell + IVec3::Y).liquid() {
                     position.y = water_corner(world, cell, corner);
                 }
-                let tint = if leaf || matches!(tile, 0 | 1 | 9 | 12 | 14 | 58 | 59) {
-                    vec3(
-                        1.04 - climate * 0.13,
-                        0.95 + climate * 0.08,
-                        0.84 + climate * 0.23,
-                    )
-                } else {
-                    Vec3::ONE
-                };
+                let tint = textures::climate_tint(tile, climate);
                 let mut vertex = Vertex::new2(
                     position,
                     uv,
@@ -527,5 +521,59 @@ impl Terrain {
                 draw_mesh(mesh);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::Landscape;
+
+    #[test]
+    fn forest_keeps_upright_stems_birch_bark_and_ground_beneath_trunks() {
+        let mut world = World::new(Landscape::Mainland, 41729, Default::default());
+        let centre = world.start_column() / 8;
+        let mut birches = 0;
+        let mut details = std::collections::HashSet::new();
+        for z in centre.y - 28..centre.y + 28 {
+            for x in centre.x - 28..centre.x + 28 {
+                let Some((feet, height, pine, r)) = world.tree_anchor(x, z) else {
+                    continue;
+                };
+                if Block::tree_bark(pine, r) != Block::BirchLog {
+                    continue;
+                }
+                let chunk = feet.xz() / CHUNK;
+                world.load_neighbours(chunk);
+                for y in 0..height {
+                    assert_eq!(world.get(feet + IVec3::Y * y), Block::BirchLog);
+                }
+                for d in [IVec3::X, IVec3::NEG_Z, IVec3::NEG_X, IVec3::Z] {
+                    for dy in -1..=6 {
+                        let b = world.get(feet + d + IVec3::Y * dy);
+                        if b.wood_detail().is_some() && b.tile(0) == Block::BirchLog.tile(0) {
+                            details.insert(b);
+                        }
+                    }
+                }
+                if birches == 0 {
+                    let mesh = build(&world, chunk.x, chunk.y, None);
+                    assert!(
+                        mesh.batches
+                            .iter()
+                            .flat_map(|m| m.vertices.as_chunks::<4>().0)
+                            .any(|q| q[0].normal.x == 1.
+                                && q[0].position == feet.as_vec3()
+                                && q[2].position == feet.as_vec3() + vec3(1., 0., 1.)),
+                        "missing ground face under {feet:?}"
+                    );
+                }
+                birches += 1;
+                if details.len() == 6 && birches >= 8 {
+                    return;
+                }
+            }
+        }
+        panic!("only found {birches} birches and {details:?}");
     }
 }

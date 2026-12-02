@@ -19,6 +19,18 @@ pub fn uv(tile: usize) -> [Vec2; 4] {
     [lo, vec2(hi.x, lo.y), hi, vec2(lo.x, hi.y)]
 }
 
+pub fn climate_tint(tile: usize, humidity: f32) -> Vec3 {
+    if matches!(tile, 0 | 1 | 7 | 9 | 12 | 14 | 55 | 58 | 59) {
+        vec3(
+            1.04 - humidity * 0.13,
+            0.95 + humidity * 0.08,
+            0.84 + humidity * 0.23,
+        )
+    } else {
+        Vec3::ONE
+    }
+}
+
 pub fn average_albedo() -> &'static [[u8; 3]; 63] {
     static COLORS: std::sync::OnceLock<[[u8; 3]; 63]> = std::sync::OnceLock::new();
     COLORS.get_or_init(|| {

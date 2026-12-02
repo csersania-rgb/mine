@@ -49,10 +49,25 @@ pub(super) fn populate(region: &mut Region, origin: IVec2, seed: u32, mainland: 
             let Some((feet, h, pine, r)) = anchor(seed, gx, gz, start, mainland) else {
                 continue;
             };
-            let bark = if !pine && !r.is_multiple_of(3) {
-                Block::BirchLog
+            let bark = Block::tree_bark(pine, r);
+            let (roots, knots) = if bark == Block::BirchLog {
+                (
+                    [
+                        Block::BirchRootHalf,
+                        Block::BirchRootQuarter,
+                        Block::BirchRootSixth,
+                    ],
+                    [
+                        Block::BirchKnotHalf,
+                        Block::BirchKnotQuarter,
+                        Block::BirchKnotSixth,
+                    ],
+                )
             } else {
-                Block::Log
+                (
+                    [Block::RootHalf, Block::RootQuarter, Block::RootSixth],
+                    [Block::KnotHalf, Block::KnotQuarter, Block::KnotSixth],
+                )
             };
             let mut place = |p: IVec3, b: Block| {
                 let local = p.xz() - origin;
@@ -65,7 +80,9 @@ pub(super) fn populate(region: &mut Region, origin: IVec2, seed: u32, mainland: 
                 region.highest = region.highest.max(p.y);
                 if matches!(b, Block::OakLeaves | Block::Leaves) {
                     region.objects.entry(p).or_insert(b);
-                } else {
+                } else if (p.xz() == feet.xz() && b == bark)
+                    || !matches!(region.objects.get(&p), Some(Block::Log | Block::BirchLog))
+                {
                     region.objects.insert(p, b);
                 }
             };
@@ -78,15 +95,13 @@ pub(super) fn populate(region: &mut Region, origin: IVec2, seed: u32, mainland: 
                 if col.bed == col.level && (col.bed + 1 - root.y).abs() <= 1 {
                     place(
                         ivec3(root.x, col.bed + 1, root.z),
-                        [Block::RootHalf, Block::RootQuarter, Block::RootSixth]
-                            [((r >> (2 * i)) % 3) as usize],
+                        roots[((r >> (2 * i)) % 3) as usize],
                     );
                 }
                 if ((r >> i) & 3) == 0 {
                     place(
                         feet + dir + IVec3::Y * (3 + i as i32),
-                        [Block::KnotHalf, Block::KnotQuarter, Block::KnotSixth]
-                            [((r >> (4 + i)) % 3) as usize],
+                        knots[((r >> (4 + i)) % 3) as usize],
                     );
                 }
             }
@@ -123,18 +138,28 @@ pub(super) fn populate(region: &mut Region, origin: IVec2, seed: u32, mainland: 
                         base + 3,
                         (angle.sin() * reach).round() as i32,
                     );
-                    for j in 0..=4 {
-                        let t = j as f32 / 4.0;
-                        place(
-                            feet + vec3(tip.x as f32 * t, base as f32 + 3. * t, tip.z as f32 * t)
+                    let mut previous = ivec3(0, base, 0);
+                    for j in 1..=4 {
+                        let t = j as f32 / 4.;
+                        let segment =
+                            vec3(tip.x as f32 * t, base as f32 + 3. * t, tip.z as f32 * t)
                                 .round()
-                                .as_ivec3(),
-                            if reach > 0. {
-                                bark.branch(tip.x.abs() > tip.z.abs())
-                            } else {
-                                bark
-                            },
-                        );
+                                .as_ivec3();
+                        let delta = segment - previous;
+                        previous = segment;
+                        if segment.xz() == IVec2::ZERO || delta == IVec3::ZERO {
+                            continue;
+                        }
+                        let wood = if delta.x == 0 && delta.z == 0 {
+                            bark
+                        } else {
+                            bark.branch(
+                                delta.x.abs() > delta.z.abs()
+                                    || (delta.x.abs() == delta.z.abs()
+                                        && tip.x.abs() > tip.z.abs()),
+                            )
+                        };
+                        place(feet + segment, wood);
                     }
                     for dy in -2..=3 {
                         for dz in -3..=3 {
