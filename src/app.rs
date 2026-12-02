@@ -1,24 +1,27 @@
 use crate::player::avatar::Avatar;
 use crate::{
     game::Session,
-    render::{mesh::Terrain, Renderer, View},
+    render::{Renderer, View},
     settings::Settings,
     sounds::Sounds,
     storage::{timestamp, Entry, Save, Store},
     textures,
     ui::{self, Action, Menu, Page, Ui},
-    world::{hash, Landscape, World},
+    world::hash,
 };
 use macroquad::prelude::*;
-use std::io;
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 
 pub struct App {
     atlas: Texture2D,
     font: Font,
     sounds: Sounds,
     renderer: Renderer,
-    panorama: Terrain,
-    panorama_world: World,
+    menu_background: Texture2D,
+    frame_rate: FrameRate,
     store: Store,
     settings: Settings,
     session: Option<Session>,
@@ -54,10 +57,10 @@ impl App {
         {
             settings.upscale = crate::settings::Upscale::Native;
         }
-        let panorama_world = World::new(Landscape::Mainland, 41729, Default::default());
+        ui::warm_font(&font);
         Self {
-            panorama: Terrain::new(&panorama_world),
-            panorama_world,
+            menu_background: textures::menu_background(),
+            frame_rate: FrameRate::default(),
             renderer,
             sounds: Sounds::load().await,
             atlas,
@@ -96,9 +99,7 @@ impl App {
                 self.menu.delete = None;
             }
             Page::Settings => {
-                self.menu.binding = None;
-                self.menu.dragging = false;
-                self.menu.dragging_distance = false;
+                self.menu.reset_settings_input();
             }
             Page::Inventory | Page::Command => {
                 set_cursor_grab(false);
@@ -221,7 +222,8 @@ impl App {
         self.settings.fps_limit
     }
 
-    pub fn frame(&mut self) -> bool {
+    pub fn frame(&mut self, now: Instant) -> bool {
+        self.frame_rate.record(now);
         if is_key_pressed(KeyCode::F3) && self.page != Page::Command {
             self.debug = !self.debug;
         }
@@ -268,7 +270,10 @@ impl App {
         {
             shortcut = Some(Action::Go(Page::Command));
         }
-        if let Some(session) = &mut self.session {
+        if self.page == Page::Settings {
+            ui::background(&self.menu_background);
+        } else if let Some(session) = &mut self.session {
+            self.renderer.prepare();
             session
                 .terrain
                 .configure(&mut session.world, &self.settings);
@@ -319,33 +324,7 @@ impl App {
                 );
             }
         } else {
-            let t = (get_time() as f32 * 0.032).sin();
-            let start = self.panorama_world.start_column().as_vec2();
-            let basis = self.panorama_world.start_basis();
-            let view = start + basis * vec2(-22.0 + t * 3.6, 49.0 - t * 1.6);
-            let look = start + basis * vec2(18.0, -24.0);
-            let eye = vec3(view.x, 39.0, view.y);
-            let forward = (vec3(look.x, 18.0, look.y) - eye).normalize();
-            self.panorama
-                .configure(&mut self.panorama_world, &self.settings);
-            self.panorama.stream(
-                &mut self.panorama_world,
-                eye,
-                self.settings.distance,
-                &self.atlas,
-            );
-            self.renderer.scene(
-                (&self.panorama, &self.panorama_world),
-                View {
-                    eye,
-                    forward,
-                    fov: 47.,
-                    distance: self.settings.distance as f32,
-                },
-                None,
-                None,
-                &self.settings,
-            );
+            ui::background(&self.menu_background);
         }
         let ui = Ui::new(&self.font);
         let action = match self.page {
@@ -391,12 +370,7 @@ impl App {
             }
         };
         if self.debug || self.settings.show_fps {
-            let terrain = self.session.as_ref().map_or(&self.panorama, |s| &s.terrain);
-            let mut rows = vec![format!(
-                "{} FPS   {:.1} мс",
-                get_fps(),
-                get_frame_time() * 1000.
-            )];
+            let mut rows = vec![self.frame_rate.label().to_owned()];
             if self.debug {
                 if let Some(s) = &self.session {
                     let p = s.player.feet.floor().as_ivec3();
@@ -407,8 +381,8 @@ impl App {
                         p.y,
                         p.z
                     ));
+                    rows.extend(s.terrain.diagnostics());
                 }
-                rows.extend(terrain.diagnostics());
                 rows.extend(self.renderer.diagnostics());
                 rows.push(format!(
                     "{} × {}   {:?}   {:?}",
@@ -444,5 +418,67 @@ impl App {
                 false
             }
         }
+    }
+}
+
+#[derive(Default)]
+struct FrameRate {
+    since: Option<Instant>,
+    frames: u32,
+    label: String,
+}
+impl FrameRate {
+    fn record(&mut self, now: Instant) {
+        let since = self.since.get_or_insert(now);
+        let elapsed = now.duration_since(*since);
+        if elapsed.is_zero() {
+            return;
+        }
+        self.frames += 1;
+        if elapsed >= Duration::from_millis(500) {
+            let seconds = elapsed.as_secs_f64();
+            self.label = format!(
+                "{:.0} FPS   {:.1} мс",
+                f64::from(self.frames) / seconds,
+                seconds * 1000. / f64::from(self.frames)
+            );
+            self.frames = 0;
+            *since = now;
+        }
+    }
+    fn label(&self) -> &str {
+        if self.label.is_empty() {
+            "— FPS"
+        } else {
+            &self.label
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_rate_averages_frames_over_half_second_windows() {
+        let start = Instant::now();
+        let mut rate = FrameRate::default();
+        rate.record(start);
+        for frame in 1..=59 {
+            rate.record(start + Duration::from_secs_f64(f64::from(frame) / 120.));
+        }
+        assert_eq!(rate.label(), "— FPS");
+        rate.record(start + Duration::from_millis(500));
+        assert_eq!(rate.label(), "120 FPS   8.3 мс");
+        for frame in 1..=29 {
+            rate.record(
+                start
+                    + Duration::from_millis(500)
+                    + Duration::from_secs_f64(f64::from(frame) / 60.),
+            );
+        }
+        assert_eq!(rate.label(), "120 FPS   8.3 мс");
+        rate.record(start + Duration::from_secs(1));
+        assert_eq!(rate.label(), "60 FPS   16.7 мс");
     }
 }

@@ -8,6 +8,17 @@ pub const CREAM: Color = color_u8!(248, 244, 223, 255);
 pub const MUTED: Color = color_u8!(184, 197, 177, 255);
 pub const GOLD: Color = color_u8!(245, 200, 102, 255);
 
+const UI_FONT_SIZE: u16 = 40;
+
+pub fn warm_font(font: &Font) {
+    let characters: Vec<_> = (' '..='~')
+        .chain('А'..='я')
+        .chain("Ёё—–°×·‹›…−".chars())
+        .collect();
+    let raster_size = (f32::from(UI_FONT_SIZE) * screen_dpi_scale()).ceil() as u16;
+    font.populate_font_cache(&characters, raster_size);
+}
+
 pub struct Ui<'a> {
     pub font: &'a Font,
     pub s: f32,
@@ -41,9 +52,6 @@ impl<'a> Ui<'a> {
             c,
         );
     }
-    fn font_size(&self, size: f32) -> u16 {
-        (size * self.s).round().max(1.) as u16
-    }
     pub fn text(&self, text: &str, x: f32, y: f32, size: f32, c: Color) {
         draw_text_ex(
             text,
@@ -51,14 +59,21 @@ impl<'a> Ui<'a> {
             y * self.s,
             TextParams {
                 font: Some(self.font),
-                font_size: self.font_size(size),
+                font_size: UI_FONT_SIZE,
+                font_scale: size * self.s / f32::from(UI_FONT_SIZE),
                 color: c,
                 ..Default::default()
             },
         );
     }
     pub fn width(&self, s: &str, size: f32) -> f32 {
-        measure_text(s, Some(self.font), self.font_size(size), 1.).width / self.s
+        measure_text(
+            s,
+            Some(self.font),
+            UI_FONT_SIZE,
+            size / f32::from(UI_FONT_SIZE),
+        )
+        .width
     }
     pub fn right(&self, s: &str, x: f32, y: f32, size: f32, c: Color) {
         self.text(s, x - self.width(s, size), y, size, c);

@@ -11,6 +11,13 @@ pub fn terrain() -> Texture2D {
     tex
 }
 
+pub fn menu_background() -> Texture2D {
+    Texture2D::from_file_with_format(
+        include_bytes!("../../assets/textures/menu-panorama.png"),
+        Some(ImageFormat::Png),
+    )
+}
+
 pub const GRASS_BLADES: usize = 56;
 pub fn uv(tile: usize) -> [Vec2; 4] {
     let cell = vec2((tile % 8) as f32, (tile / 8) as f32) * 128.0;

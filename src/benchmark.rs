@@ -10,6 +10,7 @@ use macroquad::prelude::*;
 use std::time::Instant;
 pub async fn run() {
     let mut renderer = Renderer::new();
+    renderer.prepare();
     if !crate::render::gpu::active() {
         eprintln!("Benchmark aborted: GPU backend unavailable");
         return;

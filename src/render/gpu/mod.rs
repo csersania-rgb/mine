@@ -65,6 +65,7 @@ struct Pipeline {
 pub struct Renderer {
     context: context::Context,
     pipeline: Option<Pipeline>,
+    pending: Option<(String, dlss::Bridge)>,
 }
 impl Renderer {
     pub fn open() -> Option<Self> {
@@ -75,21 +76,46 @@ impl Renderer {
                 eprintln!("MINE: OpenGL 4.3 unavailable");
                 return None;
             }
-            let _guard = Guard::save();
-            let pipeline = Pipeline::new()
-                .map_err(|e| eprintln!("MINE GPU: {e}"))
-                .ok()?;
-            drop(_guard);
+            let device = CStr::from_ptr(gl::GetString(gl::RENDERER).cast())
+                .to_string_lossy()
+                .into_owned();
+            let dlss = dlss::Bridge::new(&device);
             drop(scope);
             ACTIVE.store(true, Ordering::Relaxed);
             Some(Self {
                 context,
-                pipeline: Some(pipeline),
+                pipeline: None,
+                pending: Some((device, dlss)),
             })
         }
     }
+    pub fn prepare(&mut self) -> bool {
+        if self.pipeline.is_some() {
+            return true;
+        }
+        unsafe {
+            let Some(_scope) = self.context.enter() else {
+                ACTIVE.store(false, Ordering::Relaxed);
+                return false;
+            };
+            let _guard = Guard::save();
+            let (device, dlss) = self.pending.take().expect("unprepared renderer");
+            self.pipeline = Pipeline::new(device, dlss)
+                .map_err(|e| eprintln!("MINE GPU: {e}"))
+                .ok();
+        }
+        let ready = self.pipeline.is_some();
+        ACTIVE.store(ready, Ordering::Relaxed);
+        ready
+    }
     pub fn diagnostics(&self) -> Vec<String> {
-        self.pipeline.as_ref().unwrap().diagnostics()
+        if let Some(pipeline) = &self.pipeline {
+            pipeline.diagnostics()
+        } else {
+            self.pending
+                .as_ref()
+                .map_or_else(Vec::new, |(device, _)| vec![device.clone()])
+        }
     }
     pub fn scene(
         &mut self,
@@ -116,11 +142,12 @@ impl Drop for Renderer {
         unsafe {
             let _scope = self.context.enter();
             drop(self.pipeline.take());
+            drop(self.pending.take());
         }
     }
 }
 impl Pipeline {
-    unsafe fn new() -> Result<Self, String> {
+    unsafe fn new(device: String, dlss: dlss::Bridge) -> Result<Self, String> {
         let make = |frag| {
             Program::new(&[
                 (gl::VERTEX_SHADER, include_str!("world.vert")),
@@ -171,10 +198,6 @@ impl Pipeline {
         let moving_shadow = shadows::depth_target(384);
         let mut timers = [0; 4];
         gl::GenQueries(4, timers.as_mut_ptr());
-        let device = CStr::from_ptr(gl::GetString(gl::RENDERER).cast())
-            .to_string_lossy()
-            .into_owned();
-        let dlss = dlss::Bridge::new(&device);
         eprintln!("MINE GPU: {device}");
         Ok(Self {
             vao,

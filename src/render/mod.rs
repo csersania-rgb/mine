@@ -103,6 +103,21 @@ impl Renderer {
         }
     }
 
+    pub fn prepare(&mut self) {
+        if self.advanced.as_mut().is_some_and(|gpu| !gpu.prepare()) {
+            self.advanced = None;
+            self.shadow = render_target_ex(
+                2048,
+                2048,
+                RenderTargetParams {
+                    sample_count: 1,
+                    depth: true,
+                },
+            );
+            self.shadow.texture.set_filter(FilterMode::Nearest);
+        }
+    }
+
     pub fn diagnostics(&self) -> Vec<String> {
         self.advanced.as_ref().map_or_else(
             || vec!["OpenGL · базовый режим".into()],

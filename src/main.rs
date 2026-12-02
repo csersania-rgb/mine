@@ -67,7 +67,7 @@ async fn main() {
         if !input_ready {
             input_ready = windows_input::attach_to_game_window();
         }
-        if app.frame() {
+        if app.frame(start) {
             break;
         }
         next_frame().await;

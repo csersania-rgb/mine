@@ -5,7 +5,7 @@ use crate::{
     storage::Entry,
 };
 use macroquad::prelude::*;
-pub use widgets::{Ui, CREAM, GOLD, INK, MUTED, TILE};
+pub use widgets::{warm_font, Ui, CREAM, GOLD, INK, MUTED, TILE};
 
 #[derive(PartialEq, Clone, Copy)]
 pub enum Page {
@@ -38,7 +38,7 @@ pub struct Menu {
     pub delete: Option<(String, String)>,
     pub selected: Option<usize>,
     pub creative_tab: bool,
-    pub tab: usize,
+    tab: SettingsTab,
     pub binding: Option<usize>,
     pub name: String,
     pub seed: String,
@@ -49,6 +49,41 @@ pub struct Menu {
     pub dragging_lod: bool,
     pub dragging_cap: bool,
     pub command: String,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum SettingsTab {
+    #[default]
+    Graphics,
+    Sound,
+    Controls,
+}
+
+impl Menu {
+    pub fn reset_settings_input(&mut self) {
+        self.binding = None;
+        self.dragging = false;
+        self.dragging_distance = false;
+        self.dragging_lod = false;
+        self.dragging_cap = false;
+    }
+}
+
+pub fn background(texture: &Texture2D) {
+    let screen = vec2(screen_width(), screen_height());
+    let image = texture.size();
+    let size = image * (screen / image).max_element();
+    let offset = (screen - size) * 0.5;
+    draw_texture_ex(
+        texture,
+        offset.x,
+        offset.y,
+        WHITE,
+        DrawTextureParams {
+            dest_size: Some(size),
+            ..Default::default()
+        },
+    );
 }
 
 pub fn home(ui: &Ui, atlas: &Texture2D) -> Action {
@@ -313,23 +348,27 @@ pub fn worlds(ui: &Ui, menu: &mut Menu, list: &[Entry]) -> Action {
 }
 
 pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
-    let (x, y) = ui.panel(586., 555., "Настройки");
-    for (i, title) in ["Графика", "Звук", "Управление", "Эффекты"]
-        .iter()
-        .enumerate()
+    let (x, y) = ui.panel(860., 555., "Настройки");
+    for (i, (tab, title)) in [
+        (SettingsTab::Graphics, "Графика"),
+        (SettingsTab::Sound, "Звук"),
+        (SettingsTab::Controls, "Управление"),
+    ]
+    .into_iter()
+    .enumerate()
     {
-        if ui.small(x + i as f32 * 133., y + 75., 127., title, menu.tab == i) {
-            menu.tab = i;
-            menu.binding = None;
+        if ui.small(x + i as f32 * 269., y + 75., 262., title, menu.tab == tab) {
+            menu.tab = tab;
+            menu.reset_settings_input();
         }
     }
     let mut result = Action::None;
     match menu.tab {
-        0 => {
+        SettingsTab::Graphics => {
             ui.text("Дальность прорисовки", x, y + 150., 18., CREAM);
             ui.right(
                 &format!("{} блоков", s.distance),
-                x + 526.,
+                x + 382.,
                 y + 150.,
                 18.,
                 GOLD,
@@ -341,7 +380,7 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
             ui.slider(
                 x,
                 y + 182.,
-                526.,
+                382.,
                 &mut t,
                 (0, 1000),
                 &mut menu.dragging_distance,
@@ -356,7 +395,7 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
                     s.lod_percent,
                     s.near_distance().min(s.distance)
                 ),
-                x + 526.,
+                x + 382.,
                 y + 212.,
                 16.,
                 GOLD,
@@ -364,23 +403,23 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
             ui.slider(
                 x,
                 y + 232.,
-                526.,
+                382.,
                 &mut s.lod_percent,
                 (60, 150),
                 &mut menu.dragging_lod,
             );
             ui.text("Поле зрения", x, y + 266., 16., CREAM);
-            ui.right(&format!("{}°", s.fov), x + 526., y + 266., 16., GOLD);
-            ui.slider(x, y + 282., 526., &mut s.fov, (55, 95), &mut menu.dragging);
-            ui.text("Режим окна", x, y + 324., 16., CREAM);
+            ui.right(&format!("{}°", s.fov), x + 382., y + 266., 16., GOLD);
+            ui.slider(x, y + 282., 382., &mut s.fov, (55, 95), &mut menu.dragging);
+            ui.text("Режим окна", x, y + 312., 16., CREAM);
             for (i, label) in ["В окне", "Без рамки", "Полный экран"]
                 .into_iter()
                 .enumerate()
             {
                 if ui.small(
-                    x + 149. + i as f32 * 126.,
-                    y + 302.,
-                    121.,
+                    x + i as f32 * 129.,
+                    y + 320.,
+                    124.,
                     label,
                     i == if s.borderless {
                         1
@@ -400,42 +439,42 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
             } else {
                 s.fps_limit as i32
             };
-            ui.text("Лимит кадров", x, y + 361., 16., CREAM);
+            ui.text("Лимит кадров", x, y + 375., 16., CREAM);
             ui.right(
                 &if cap == 361 {
                     "Без лимита".into()
                 } else {
                     format!("{cap} FPS")
                 },
-                x + 526.,
-                y + 361.,
+                x + 382.,
+                y + 375.,
                 16.,
                 GOLD,
             );
             ui.slider(
                 x,
-                y + 380.,
-                526.,
+                y + 393.,
+                382.,
                 &mut cap,
                 (30, 361),
                 &mut menu.dragging_cap,
             );
             s.fps_limit = if cap == 361 { 0 } else { cap as u32 };
-            ui.text("Счётчик FPS", x, y + 418., 16., CREAM);
+            ui.text("Счётчик FPS", x, y + 431., 16., CREAM);
             if ui.small(
-                x + 400.,
-                y + 395.,
+                x + 256.,
+                y + 409.,
                 126.,
                 if s.show_fps { "Вкл" } else { "Выкл" },
                 s.show_fps,
             ) {
                 s.show_fps = !s.show_fps;
             }
-            ui.text("Листва", x, y + 458., 17., CREAM);
+            ui.text("Листва", x, y + 468., 17., CREAM);
             if ui.small(
-                x + 185.,
-                y + 436.,
-                341.,
+                x + 125.,
+                y + 446.,
+                257.,
                 if s.detailed_leaves {
                     "Детальная / прозрачная"
                 } else {
@@ -445,8 +484,9 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
             ) {
                 s.detailed_leaves = !s.detailed_leaves;
             }
+            graphics_effects(ui, x + 418., y, s);
         }
-        1 => {
+        SettingsTab::Sound => {
             ui.text("Громкость эффектов", x, y + 158., 20., CREAM);
             ui.right(&format!("{} %", s.volume), x + 526., y + 158., 19., GOLD);
             ui.slider(
@@ -461,99 +501,7 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
                 result = Action::Sound;
             }
         }
-        3 if !crate::render::gpu::active() => {
-            ui.text(
-                "Для эффектов требуется OpenGL 4.3.",
-                x,
-                y + 160.,
-                18.,
-                CREAM,
-            );
-        }
-        3 => {
-            use crate::settings::{Aa, Upscale};
-            ui.text("Сглаживание", x, y + 151., 17., CREAM);
-            for (i, (mode, name)) in [
-                (Aa::Off, "Выкл"),
-                (Aa::Taa, "TAA"),
-                (Aa::Smaa, "SMAA"),
-                (Aa::Msaa, "MSAA 4×"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if s.upscale == Upscale::Dlss && crate::render::gpu::dlss_available() {
-                    if i == 0 {
-                        ui.text("Сглаживание DLSS", x + 195., y + 151., 16., GOLD);
-                    }
-                    continue;
-                }
-                if ui.small(x + 175. + i as f32 * 88., y + 130., 84., name, s.aa == mode) {
-                    s.aa = mode;
-                }
-            }
-            ui.text("Масштабирование", x, y + 207., 17., CREAM);
-            for (i, (mode, name)) in [
-                (Upscale::Native, "100 %"),
-                (Upscale::Fsr, "FSR 1"),
-                (Upscale::Dlss, "DLSS"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if mode == Upscale::Dlss && !crate::render::gpu::dlss_available() {
-                    ui.text(
-                        "DLSS · RTX",
-                        x + 191. + i as f32 * 116.,
-                        y + 206.,
-                        14.,
-                        MUTED,
-                    );
-                    continue;
-                }
-                if ui.small(
-                    x + 175. + i as f32 * 116.,
-                    y + 186.,
-                    109.,
-                    name,
-                    s.upscale == mode,
-                ) {
-                    s.upscale = mode;
-                }
-            }
-            ui.text("Анизотропия", x, y + 263., 17., CREAM);
-            for (i, value) in [2, 4, 8, 16].into_iter().enumerate() {
-                if ui.small(
-                    x + 175. + i as f32 * 88.,
-                    y + 242.,
-                    84.,
-                    &format!("{value}×"),
-                    s.anisotropy == value,
-                ) {
-                    s.anisotropy = value;
-                }
-            }
-            for (i, (title, value)) in [
-                ("Глубина резкости", &mut s.dof),
-                ("Непрямое освещение", &mut s.gi),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let top = y + 298. + i as f32 * 50.;
-                ui.text(title, x, top + 21., 17., CREAM);
-                if ui.small(
-                    x + 400.,
-                    top,
-                    126.,
-                    if *value { "Вкл" } else { "Выкл" },
-                    *value,
-                ) {
-                    *value = !*value;
-                }
-            }
-        }
-        _ => {
+        SettingsTab::Controls => {
             ui.text("Чувствительность мыши", x, y + 143., 18., CREAM);
             ui.right(
                 &format!("{} %", s.sensitivity),
@@ -620,10 +568,94 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
             );
         }
     }
-    if ui.button(x, y + 485., 526., "Сохранить и вернуться", true) {
+    if ui.button(x, y + 493., 800., "Сохранить и вернуться", true) {
         return Action::SaveSettings;
     }
     result
+}
+
+fn graphics_effects(ui: &Ui, x: f32, y: f32, s: &mut Settings) {
+    use crate::settings::{Aa, Upscale};
+    if !crate::render::gpu::active() {
+        ui.text(
+            "Для эффектов требуется OpenGL 4.3.",
+            x,
+            y + 150.,
+            17.,
+            MUTED,
+        );
+        return;
+    }
+
+    let dlss_available = crate::render::gpu::dlss_available();
+    ui.text("Сглаживание", x, y + 150., 17., CREAM);
+    if s.upscale == Upscale::Dlss && dlss_available {
+        ui.text("Сглаживание DLSS", x, y + 184., 16., GOLD);
+    } else {
+        for (i, (mode, label)) in [
+            (Aa::Off, "Выкл"),
+            (Aa::Taa, "TAA"),
+            (Aa::Smaa, "SMAA"),
+            (Aa::Msaa, "MSAA 4×"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if ui.small(x + i as f32 * 97., y + 162., 91., label, s.aa == mode) {
+                s.aa = mode;
+            }
+        }
+    }
+
+    ui.text("Масштабирование", x, y + 226., 17., CREAM);
+    for (i, (mode, label)) in [
+        (Upscale::Native, "100 %"),
+        (Upscale::Fsr, "FSR 1"),
+        (Upscale::Dlss, "DLSS"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let left = x + i as f32 * 129.;
+        if mode == Upscale::Dlss && !dlss_available {
+            ui.center("DLSS · RTX", left + 62., y + 260., 15., MUTED);
+        } else if ui.small(left, y + 238., 124., label, s.upscale == mode) {
+            s.upscale = mode;
+        }
+    }
+
+    ui.text("Анизотропия", x, y + 302., 17., CREAM);
+    for (i, value) in [2, 4, 8, 16].into_iter().enumerate() {
+        if ui.small(
+            x + i as f32 * 97.,
+            y + 314.,
+            91.,
+            &format!("{value}×"),
+            s.anisotropy == value,
+        ) {
+            s.anisotropy = value;
+        }
+    }
+
+    for (i, (title, value)) in [
+        ("Глубина резкости", &mut s.dof),
+        ("Непрямое освещение", &mut s.gi),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let top = y + 365. + i as f32 * 44.;
+        ui.text(title, x, top + 22., 17., CREAM);
+        if ui.small(
+            x + 256.,
+            top,
+            126.,
+            if *value { "Вкл" } else { "Выкл" },
+            *value,
+        ) {
+            *value = !*value;
+        }
+    }
 }
 
 pub fn pause(ui: &Ui) -> Action {
