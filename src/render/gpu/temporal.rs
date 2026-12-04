@@ -183,8 +183,10 @@ impl FidelityFx {
             }
             if mine_fsr_run(
                 self.handle,
-                -c.jitter.x,
-                -c.jitter.y,
+                // Shared texture rows retain their GL order. The SDK subtracts
+                // this raster offset both for sampling and for motion cancellation.
+                c.jitter.x,
+                c.jitter.y,
                 get_frame_time() * 1000.,
                 c.far,
                 c.fov,

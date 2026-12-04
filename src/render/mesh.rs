@@ -77,7 +77,11 @@ fn grass(batch: &mut Mesh, cell: IVec3, biome: Biome, style: u8, undergrowth: bo
             0.,
             0.22 + ((r >> 16) % 56) as f32 / 100.,
         );
-    let uv = textures::uv(textures::GRASS_BLADES);
+    let mut uv = textures::uv(textures::GRASS_BLADES);
+    // The last eight texels are a filter gutter. Anchor the roots to the soil.
+    for corner in &mut uv[2..] {
+        corner.y -= 8. / 1024.;
+    }
     for j in 0..if undergrowth { 2 } else { 3 } {
         let h = hash(r, j, 7);
         let angle = (r % 628) as f32 * 0.01 + j as f32 * 2.09;
@@ -282,14 +286,6 @@ fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) -> ChunkMes
                         occlusion(world, outside, normal, corner)
                     };
                 let mut position = (cell + corner).as_vec3();
-                if leaf && world.detailed_leaves {
-                    // Shared lattice corners keep adjacent boughs watertight. A crown's
-                    // surface now inclines and breaks up the cube outline in sunlight.
-                    let p = cell + corner;
-                    let bits = hash(world.seed() ^ ((p.y as u32).wrapping_mul(313)), p.x, p.z);
-                    let shift = |k: u32| (((bits >> k) & 255) as f32 / 255. - 0.5) * 0.55;
-                    position += vec3(shift(0), shift(8), shift(16));
-                }
                 if let Some((lo, hi)) = detail {
                     position = lo + (hi - lo) * corner.as_vec3();
                 }
@@ -330,35 +326,6 @@ fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) -> ChunkMes
             batch
                 .indices
                 .extend([index, index + 2, index + 1, index, index + 3, index + 2]);
-            if leaf
-                && world.detailed_leaves
-                && adjacent == Block::Air
-                && !internal
-                && hash(379 + face as u32, cell.x + cell.y, cell.z).is_multiple_of(3)
-            {
-                let n = normal.as_vec3();
-                let origin = cell.as_vec3() + Vec3::splat(0.5) + n * 0.38;
-                let side = directions[0].as_vec3() * 0.46;
-                let rise = directions[1].as_vec3() * 0.29;
-                let tip = origin + n * 0.48 - Vec3::Y * 0.18;
-                let first = batch.vertices.len() as u16;
-                for (pos, uv) in [
-                    origin - side - rise,
-                    origin + side - rise,
-                    tip + side + rise,
-                    tip - side + rise,
-                ]
-                .into_iter()
-                .zip(uv)
-                {
-                    let mut v = Vertex::new2(pos, uv, WHITE);
-                    v.normal.y = 128.;
-                    batch.vertices.push(v);
-                }
-                batch
-                    .indices
-                    .extend([first, first + 2, first + 1, first, first + 3, first + 2]);
-            }
         }
     }
     if !batch.indices.is_empty() {

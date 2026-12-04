@@ -1,6 +1,6 @@
 [package]
 name = "mine"
-version = "0.12.5"
+version = "0.12.51"
 edition = "2021"
 description = "Однопользовательская воксельная песочница"
 

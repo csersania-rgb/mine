@@ -153,9 +153,14 @@ pub async fn run() {
         .unwrap_or(6000)
         % 24000;
     let mut frame = -1;
+    let series = option("--steady-series");
     while frame < 360 {
         let started = Instant::now();
-        let tick = frame.max(0) as f32;
+        let tick = if series.is_some() {
+            0.
+        } else {
+            frame.max(0) as f32
+        };
         let off = basis * vec2((tick * 0.012).sin() * 13., -tick * 0.28);
         let xz = base.xz() + off;
         player.feet = vec3(
@@ -222,7 +227,14 @@ pub async fn run() {
             Some(&model),
             &s,
         );
-        if let Some(prefix) = crossing {
+        if let Some(prefix) = series {
+            if (48..56).contains(&frame) {
+                get_screen_data().export_png(&format!("{prefix}-{frame}.png"));
+                if frame == 55 {
+                    return;
+                }
+            }
+        } else if let Some(prefix) = crossing {
             if terrain.settled() {
                 get_screen_data().export_png(&format!(
                     "{prefix}-{}.png",

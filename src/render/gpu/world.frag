@@ -14,32 +14,42 @@ uniform float Range,Clock;uniform int GI;
 out vec4 color;
 #define sun Sun
 // A fixed tent kernel stays attached to the receiver as the sun moves.
-float softShadow(sampler2DShadow depth,vec3 q,float bias,float radius){
+// Project each PCF tap onto the actual receiver plane, including on LOD slopes.
+vec2 receiverSlope(mat4 projection, vec3 normal){
+    mat3 axes=transpose(mat3(projection));
+    vec3 plane=vec3(dot(normal,axes[0])/dot(axes[0],axes[0]),
+                    dot(normal,axes[1])/dot(axes[1],axes[1]),
+                    dot(normal,axes[2])/dot(axes[2],axes[2]));
+    if(abs(plane.z)<1e-5)return vec2(0.);
+    return clamp(-plane.xy/plane.z,vec2(-3.),vec2(3.));
+}
+float softShadow(sampler2DShadow depth,vec3 q,float bias,float radius,vec2 slope){
     vec2 texel=radius/vec2(textureSize(depth,0));
     float sum=0.;
     for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
         float weight=float((2-abs(x))*(2-abs(y)));
-        sum+=weight*texture(depth,vec3(q.xy+vec2(x,y)*texel,q.z-bias));
+        vec2 offset=vec2(x,y)*texel;
+        sum+=weight*texture(depth,vec3(q.xy+offset,q.z+dot(slope,offset)-bias));
     }
     return sum/16.;
 }
-float farVisibility(sampler2DShadow depth, mat4 projection, vec3 p) {
+float farVisibility(sampler2DShadow depth, mat4 projection, vec3 p, vec3 normal) {
     vec3 q=(projection*vec4(p,1)).xyz*.5+.5;
     if(any(lessThan(q,vec3(.002))) || any(greaterThan(q,vec3(.998)))) return 1.;
     float edge=smoothstep(.41,.495,max(abs(q.x-.5),abs(q.y-.5)));
-    return mix(softShadow(depth,q,.000035,1.1),1.,edge);
+    return mix(softShadow(depth,q,.000035,1.1,receiverSlope(projection,normal)),1.,edge);
 }
-vec2 nearVisibility(sampler2DShadow depth, mat4 projection, vec3 p) {
+vec2 nearVisibility(sampler2DShadow depth, mat4 projection, vec3 p, vec3 normal) {
     vec3 q=(projection*vec4(p,1)).xyz*.5+.5;
     if(any(lessThan(q,vec3(0))) || any(greaterThan(q,vec3(1)))) return vec2(0.,1.);
     float edge=smoothstep(.32,.49,max(abs(q.x-.5),abs(q.y-.5)));
-    return vec2(softShadow(depth,q,.000008,1.65)*(1.-edge),edge);
+    return vec2(softShadow(depth,q,.000008,1.65,receiverSlope(projection,normal))*(1.-edge),edge);
 }
 float horizonStrength(){ return smoothstep(.005,.085,Sun.y); }
-float sunlight(vec3 p){
-    vec2 near=nearVisibility(ShadowMap,Light,p);
+float sunlight(vec3 p,vec3 normal){
+    vec2 near=nearVisibility(ShadowMap,Light,p,normal);
     if(near.y==0.) return near.x;
-    float far=farVisibility(FarMap,FarLight,p);
+    float far=farVisibility(FarMap,FarLight,p,normal);
     return near.x+near.y*far;
 }
 vec4 cone(vec3 pos,vec3 direction){
@@ -80,8 +90,9 @@ float turfSide(vec3 normal,vec3 view){
 void main(){
     vec3 pos=local+Origin,view=normalize(Eye-local);float dist=length(local-Eye);
     float horizontal=length((local-Eye).xz);
+    vec3 receiverNormal=normalize(cross(dFdx(local),dFdy(local)));
     if(horizontal>Range || hidePatch(pos.xz))discard;
-    vec3 flatNormal=normalize(cross(dFdx(local),dFdy(local)));
+    vec3 flatNormal=receiverNormal;
     if(face==7 || face==13) {
         flatNormal=normalize(vec3(groundNormalXZ.x,sqrt(max(1.-dot(groundNormalXZ,groundNormalXZ),.00001)),groundNormalXZ.y));
     }
@@ -95,7 +106,7 @@ void main(){
             base*=mix(clamp(detail/max(avg,.03),.55,1.6),vec3(1.),smoothstep(75.,220.,horizontal));
         }
         vec3 ground=mix(base,soil,side);
-        ground*=diffuseLight(max(dot(flatNormal,Sun),0.)*sunlight(local)*horizonStrength());
+        ground*=diffuseLight(max(dot(flatNormal,Sun),0.)*sunlight(local,receiverNormal)*horizonStrength());
         vec3 horizon=mix(ground,vec3(.76,.82,.84),smoothstep(.74*Range,Range,horizontal));
         color=vec4(horizon*mix(vec3(.13,.17,.26),vec3(1.),Day),1.);
         return;
@@ -107,7 +118,6 @@ void main(){
     }
     vec4 texel=model?vec4(1):textureGrad(Albedo,coord,dx,dy);
     bool leaf=(tile==7 || tile==55);
-    if(leaf && face==0 && length((uv-.5)*vec2(1.8,1.65))>.90)discard;
     if(texel.a<.45 && (!leaf || Cutout!=0))discard;
     if(edges!=0u){
         vec2 f=clamp(uv,0.,1.);
@@ -141,7 +151,7 @@ void main(){
     float D=a2/(3.14159*den*den+.0001), k=pow(rough+1.,2.)/8.;
     float G=nv/(nv*(1.-k)+k)*nl/(nl*(1.-k)+k);
     vec3 F=mix(vec3(.04),albedo,metal);F+=(1.-F)*pow(1.-max(dot(h,view),0.),5.);
-    float shadow=sunlight(local);
+    float shadow=sunlight(local,receiverNormal);
     if(dist<22.){vec3 m=(MovingLight*vec4(local,1)).xyz*.5+.5;if(all(greaterThan(m,vec3(0)))&&all(lessThan(m,vec3(1))))shadow=min(shadow,texture(MovingMap,vec3(m.xy,m.z-.0009)));}
     float strength=horizonStrength();
     shadow=mix(1.,shadow,strength);

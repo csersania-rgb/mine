@@ -34,9 +34,28 @@ vec3 skyColor(vec3 d){
 }
 in vec2 uv;out vec4 color;
 vec3 point(vec2 q){vec4 p=Inv*vec4(q*2.-1.,texture(Depth,q).r*2.-1.,1.);return p.xyz/p.w;}
+vec4 fogAlong(vec3 direction,float len){
+ // Integrate near-field height fog along the view ray. Sun visibility at each
+ // sample gives shafts behind trees and ridges. Analytic extinction beyond it.
+ float phase=.18+.82*pow(max(dot(direction,Sun),0.),8.);
+ float trans=1.;vec3 scattered=vec3(0);
+ int steps=clamp(int(ceil(len/8.)),1,8);
+ float spacing=len/float(steps);
+ for(int i=0;i<steps;i++){
+    vec3 s=Eye+direction*(float(i)+.5)*spacing;
+    float density=mix(.00035,.0028,Day)*exp(-max(Origin.y+s.y-10.,0.)/64.);
+    float stepT=exp(-density*spacing);
+    float light=visibility(ShadowMap,Light,s);
+    scattered+=trans*(1.-stepT)*mix(vec3(.055,.056,.058),vec3(.51,.64,.75)+vec3(.98,.80,.51)*phase*light*smoothstep(.005,.085,Sun.y),Day);trans*=stepT;
+ }
+ return vec4(scattered,trans);
+}
 void main(){
  vec3 p=point(uv),direction=normalize(p-Eye);float dist=min(length(p-Eye),Range);
- vec2 pixel=1./textureSize(Scene,0);vec3 base=texture(Scene,uv).rgb;
+ vec2 pixel=1./textureSize(Scene,0);vec4 scene=texelFetch(Scene,ivec2(gl_FragCoord.xy),0);
+ float coverage=scene.a;
+ vec3 base=scene.rgb/max(coverage,.0001);
+ vec3 sky=skyColor(direction);
  if(Blur>0. && texture(Depth,uv).r<1.){
     vec4 previous=Prev*vec4(p+Delta,1.);
     if(previous.w>0.){
@@ -49,7 +68,7 @@ void main(){
              vec2 at=clamp(uv+trail*(float(i)/6.),pixel*.5,1.-pixel*.5);
              float depth=length(point(at)-Eye);
              float weight=1.-smoothstep(.02,.10,abs(depth-dist)/max(dist,1.));
-             sum+=weight*texture(Scene,at).rgb;total+=weight;
+             vec4 tap=texture(Scene,at);sum+=weight*tap.rgb;total+=weight*tap.a;
           }
           base=sum/total;
        }
@@ -60,31 +79,24 @@ void main(){
  vec3 blur=vec3(0),bloom=vec3(0);float weights=0.;
  for(int i=0;i<8;i++){
     vec2 a=vec2(cos(i*.7854),sin(i*.7854));vec2 at=uv+a*pixel*radius;
-    if(radius>.2){ float w=step(dist*.72,length(point(at)-Eye))+.01;blur+=texture(Scene,at).rgb*w;weights+=w; }
+    if(radius>.2){ float w=step(dist*.72,length(point(at)-Eye))+.01;vec4 tap=texture(Scene,at);blur+=tap.rgb*w;weights+=w*tap.a; }
     bloom+=max(texture(Scene,uv+a*pixel*3.).rgb-.84,0.);
  }
- base=mix(base,blur/max(weights,0.01),smoothstep(.2,1.4,radius))+bloom*.035;
- // Integrate near-field height fog along the view ray. Sun visibility at each
- // sample gives shafts behind trees and ridges. Analytic extinction beyond it.
- float len=min(dist,90.),phase=.18+.82*pow(max(dot(direction,Sun),0.),8.);
- float trans=1.;vec3 scattered=vec3(0);
- int steps=clamp(int(ceil(len/8.)),1,8);
- float spacing=len/float(steps);
- for(int i=0;i<steps;i++){
-    vec3 s=Eye+direction*(float(i)+.5)*spacing;
-    float density=mix(.00035,.0028,Day)*exp(-max(Origin.y+s.y-10.,0.)/64.);
-    float stepT=exp(-density*spacing);
-    float light=visibility(ShadowMap,Light,s);
-    scattered+=trans*(1.-stepT)*mix(vec3(.055,.056,.058),vec3(.51,.64,.75)+vec3(.98,.80,.51)*phase*light*smoothstep(.005,.085,Sun.y),Day);trans*=stepT;
- }
- bool background=texture(Depth,uv).r>=1.;
- if(background)base=skyColor(direction);
- vec3 fogged=base*trans+scattered;
- float farFog=1.-exp(-max(dist-len,0.)*.00016);
- vec3 groundColor=mix(fogged,vec3(.72,.79,.83)*mix(.12,1.,Day),background?0.:farFog*.91);
+ if(weights>0.)base=mix(base,blur/weights,smoothstep(.2,1.4,radius));
+ base+=bloom*.035;
  vec4 cloud=texture(Clouds,uv);
+ float len=min(dist,90.);
+ vec4 fog=fogAlong(direction,len);
+ if(coverage<1.){
+    vec4 skyFog=coverage==0. || len==min(Range,90.) ? fog : fogAlong(direction,min(Range,90.));
+    sky=(sky*skyFog.a+skyFog.rgb)*(1.-cloud.a)+cloud.rgb;
+    if(coverage==0.){color=vec4(sky,1.);return;}
+ }
+ vec3 fogged=base*fog.a+fog.rgb;
+ float farFog=1.-exp(-max(dist-len,0.)*.00016);
+ vec3 groundColor=mix(fogged,vec3(.72,.79,.83)*mix(.12,1.,Day),farFog*.91);
  float vertical=abs(direction.y)>.0001?direction.y:(direction.y<0.?-.0001:.0001);
  float first=min((310.-Origin.y-Eye.y)/vertical,(450.-Origin.y-Eye.y)/vertical);
- if(background || length(p-Eye)>max(first,0.))groundColor=groundColor*(1.-cloud.a)+cloud.rgb;
- color=vec4(groundColor,1.);
+ if(length(p-Eye)>max(first,0.))groundColor=groundColor*(1.-cloud.a)+cloud.rgb;
+ color=vec4(mix(sky,groundColor,coverage),1.);
 }

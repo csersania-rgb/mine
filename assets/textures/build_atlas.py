@@ -276,16 +276,20 @@ def atlas():
     grass = Image.new("RGBA",(N,N),(88,105,60,0))
     brush = ImageDraw.Draw(grass)
     rng = np.random.default_rng(419)
+    # Leave space around the tuft so repeated, filtered samples at its top
+    # cannot pick up the opaque roots from the opposite edge of the tile.
+    root_y = N-8
     for i in range(46):
         x = rng.uniform(8,N-8)
-        tip = np.clip(x+(x-N/2)*.22+rng.normal(0,10),1,N-2)
-        y = rng.uniform(4,71)
+        tip = np.clip(x+(x-N/2)*.22+rng.normal(0,10),4,N-5)
+        y = rng.uniform(8,71)
         mid = x*.70+tip*.30
         width = rng.uniform(1.7,3.6)
         tone = int(rng.integers(-14,24))
-        brush.polygon([(x-width,N),(mid-width*.6,(N+y)*.5),(tip,y),
-                       (mid+width*.6,(N+y)*.5),(x+width,N)],fill=(78+tone,102+tone,48+tone//2,255))
-        brush.line([(mid,(N+y)*.5),(tip,y)],fill=(99+tone,123+tone,57+tone//2,255))
+        middle_y = (root_y+y)*.5
+        brush.polygon([(x-width,root_y),(mid-width*.6,middle_y),(tip,y),
+                       (mid+width*.6,middle_y),(x+width,root_y)],fill=(78+tone,102+tone,48+tone//2,255))
+        brush.line([(mid,middle_y),(tip,y)],fill=(99+tone,123+tone,57+tone//2,255))
     tiles.append(grass)
     tiles.append(tile(57, "d6b787", "rings"))
     tiles += [tile(58,"839951","grass"),tile(59,"90a15a","grass")]

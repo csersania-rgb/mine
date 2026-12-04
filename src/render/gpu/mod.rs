@@ -56,6 +56,7 @@ struct Pipeline {
     frames: Option<Frames>,
     frame: usize,
     prev: Mat4,
+    prev_stable: Mat4,
     prev_origin: Vec3,
     prev_jitter: Vec2,
     prev_forward: Vec3,
@@ -227,6 +228,7 @@ impl Pipeline {
             moving_shadow,
             frames: None,
             prev: Mat4::IDENTITY,
+            prev_stable: Mat4::IDENTITY,
             prev_origin: Vec3::ZERO,
             prev_jitter: Vec2::ZERO,
             prev_forward: Vec3::ZERO,
@@ -359,16 +361,11 @@ impl Pipeline {
             };
             let far_plane =
                 (v.distance * 1.35).hypot((v.eye.y - world.landscape.bottom() as f32).max(400.));
-            let vp = Mat4::from_translation(vec3(
-                2. * jitter.x / w as f32,
-                2. * jitter.y / h as f32,
-                0.,
-            )) * Mat4::perspective_rh_gl(
-                v.fov.to_radians(),
-                ow as f32 / oh as f32,
-                0.08,
-                far_plane,
-            ) * Mat4::look_at_rh(eye, eye + v.forward, Vec3::Y);
+            let stable =
+                Mat4::perspective_rh_gl(v.fov.to_radians(), ow as f32 / oh as f32, 0.08, far_plane)
+                    * Mat4::look_at_rh(eye, eye + v.forward, Vec3::Y);
+            let sample_offset = jitter / vec2(w as f32, h as f32);
+            let vp = Mat4::from_translation((2. * sample_offset).extend(0.)) * stable;
             self.batch.sync(terrain, v.eye);
             self.materials.bind(s.anisotropy);
 
@@ -460,7 +457,7 @@ impl Pipeline {
                 .build(&self.batch, &self.cull, vp, v.eye, world.near as f32);
             let scene = f.multi.as_ref().unwrap_or(&f.scene);
             scene.bind();
-            gl::ClearColor(0., 0., 0., 1.);
+            gl::ClearColor(0., 0., 0., 0.);
             gl::Clear(gl::DEPTH_BUFFER_BIT | gl::COLOR_BUFFER_BIT);
             self.materials.albedo.bind(4, gl::TEXTURE_2D_ARRAY);
             gl::Enable(gl::DEPTH_TEST);
@@ -500,8 +497,19 @@ impl Pipeline {
             draw_model(casters, model.len() - casters);
             gl::Disable(gl::CULL_FACE);
             gl::Disable(gl::DEPTH_TEST);
-            if f.multi.is_some() {
-                scene.copy(&f.scene, gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+            if let Some(msaa) = &f.multi {
+                f.scene.bind();
+                msaa.color.bind(4, gl::TEXTURE_2D_MULTISAMPLE);
+                msaa.depth
+                    .as_ref()
+                    .unwrap()
+                    .bind(5, gl::TEXTURE_2D_MULTISAMPLE);
+                self.effects.resolve.use_program();
+                gl::Enable(gl::DEPTH_TEST);
+                gl::DepthFunc(gl::ALWAYS);
+                triangle();
+                gl::DepthFunc(gl::LEQUAL);
+                gl::Disable(gl::DEPTH_TEST);
             }
             f.scene.depth.as_ref().unwrap().bind(5, gl::TEXTURE_2D);
             self.cloud_noise.bind(11, gl::TEXTURE_3D);
@@ -581,8 +589,9 @@ impl Pipeline {
                 f.history[1 - hi].color.bind(6, gl::TEXTURE_2D);
                 let taa = &self.effects.taa;
                 taa.use_program();
-                taa.mat(c"Inv", vp.inverse());
-                taa.mat(c"Prev", self.prev);
+                taa.mat(c"Inv", stable.inverse());
+                taa.mat(c"Prev", self.prev_stable);
+                taa.v2(c"SampleOffset", sample_offset);
                 taa.v3(c"Delta", origin - self.prev_origin);
                 taa.i(c"Valid", valid as i32);
                 triangle();
@@ -597,6 +606,7 @@ impl Pipeline {
                 self.issued[timer] = true;
             }
             self.prev = vp;
+            self.prev_stable = stable;
             self.prev_origin = origin;
             self.prev_jitter = jitter;
             self.prev_forward = v.forward;

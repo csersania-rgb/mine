@@ -2,16 +2,36 @@
 layout(binding=4) uniform sampler2D Current;
 layout(binding=5) uniform sampler2D Depth;
 layout(binding=6) uniform sampler2D History;
-uniform mat4 Inv,Prev;uniform vec3 Delta;uniform int Valid;
-in vec2 uv;out vec4 color;
-void main(){
- float z=texture(Depth,uv).r;if(Valid==0){color=vec4(texture(Current,uv).rgb,z);return;} vec4 p=Inv*vec4(uv*2.-1.,z*2.-1.,1.);
- vec4 prev=Prev*vec4(p.xyz/p.w+Delta,1.);
- vec3 ndc=prev.xyz/prev.w*.5+.5;
- vec4 old=texture(History,ndc.xy);vec3 cur=texture(Current,uv).rgb;
- vec3 lo=cur,hi=cur;vec2 px=1./textureSize(Current,0);
- for(int i=0;i<4;i++){vec2 offset=vec2(i==0?1:i==1?-1:0,i==2?1:i==3?-1:0);
- vec3 n=texture(Current,uv+offset*px).rgb;lo=min(lo,n);hi=max(hi,n);}
- float w=(Valid!=0&&prev.w>0.&&all(greaterThan(ndc.xy,vec2(0)))&&all(lessThan(ndc.xy,vec2(1)))&&abs(old.a-ndc.z)<.002)? .83:0.;
- color=vec4(mix(cur,clamp(old.rgb,lo,hi),w),z);
+uniform mat4 Inv, Prev;
+uniform vec3 Delta;
+uniform vec2 SampleOffset;
+uniform int Valid;
+in vec2 uv;
+out vec4 color;
+
+void main() {
+    // The raster moves each frame. Accumulate on a fixed output grid.
+    vec2 sampleUV = uv + SampleOffset;
+    vec3 current = texture(Current, sampleUV).rgb;
+    float depth = texture(Depth, sampleUV).r;
+    color = vec4(current, depth);
+    if (Valid == 0) return;
+
+    vec4 point = Inv * vec4(uv * 2. - 1., depth * 2. - 1., 1.);
+    vec4 previous = Prev * vec4(point.xyz + Delta * point.w, point.w);
+    if (previous.w <= 0.) return;
+    vec3 coord = previous.xyz / previous.w * .5 + .5;
+    if (any(lessThanEqual(coord.xy, vec2(0.))) || any(greaterThanEqual(coord.xy, vec2(1.)))) return;
+    vec4 history = texture(History, coord.xy);
+    if (abs(history.a - coord.z) >= .002) return;
+
+    const ivec2 offsets[4] = ivec2[](ivec2(1,0), ivec2(-1,0), ivec2(0,1), ivec2(0,-1));
+    vec2 pixel = 1. / vec2(textureSize(Current, 0));
+    vec3 lo = current, hi = current;
+    for (int i = 0; i < 4; ++i) {
+        vec3 tap = texture(Current, sampleUV + offsets[i] * pixel).rgb;
+        lo = min(lo, tap);
+        hi = max(hi, tap);
+    }
+    color.rgb = mix(current, clamp(history.rgb, lo, hi), .83);
 }

@@ -5,6 +5,7 @@ pub unsafe fn screen(fragment: &str) -> Result<Program, String> {
     Program::new(&[(gl::VERTEX_SHADER, FULL), (gl::FRAGMENT_SHADER, fragment)])
 }
 pub struct Effects {
+    pub resolve: Program,
     pub atmos: Program,
     pub taa: Program,
     smaa: [Program; 3],
@@ -25,7 +26,7 @@ impl Effects {
         };
         let easu=fsr("FSR_EASU_F","vec4 FsrEasuRF(vec2 p){return textureGather(InputTex,p,0);}vec4 FsrEasuGF(vec2 p){return textureGather(InputTex,p,1);}vec4 FsrEasuBF(vec2 p){return textureGather(InputTex,p,2);}void main(){vec2 s=textureSize(InputTex,0);uvec4 a,b,c,d;FsrEasuCon(a,b,c,d,s.x,s.y,s.x,s.y,Size.x,Size.y);vec3 v;FsrEasuF(v,uvec2(gl_FragCoord.xy),a,b,c,d);color=vec4(v,1);}")?;
         let rcas=fsr("FSR_RCAS_F","vec4 FsrRcasLoadF(ivec2 p){return texelFetch(InputTex,clamp(p,ivec2(0),textureSize(InputTex,0)-1),0);}void FsrRcasInputF(inout float r,inout float g,inout float b){}void main(){uvec4 c;FsrRcasCon(c,0.65);vec3 v;FsrRcasF(v.r,v.g,v.b,uvec2(gl_FragCoord.xy),c);color=vec4(v,1);}")?;
-        Ok(Self{atmos:screen(include_str!("atmosphere.frag"))?,taa:screen(include_str!("taa.frag"))?,
+        Ok(Self{resolve:screen(include_str!("resolve.frag"))?,atmos:screen(include_str!("atmosphere.frag"))?,taa:screen(include_str!("taa.frag"))?,
     smaa:[smaa("vec4 o[3];SMAAEdgeDetectionVS(uv,o);color=vec4(SMAALumaEdgeDetectionPS(uv,o,InputTex),0,1);")?,
     smaa("vec4 o[3];vec2 pix;SMAABlendingWeightCalculationVS(uv,pix,o);color=SMAABlendingWeightCalculationPS(uv,pix,o,Edges,Area,Search,vec4(0));")?,
     smaa("vec4 o;SMAANeighborhoodBlendingVS(uv,o);color=SMAANeighborhoodBlendingPS(uv,o,InputTex,Edges);")?],fsr:[easu,rcas],

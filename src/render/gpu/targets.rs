@@ -59,11 +59,6 @@ impl Target {
         gl::BindFramebuffer(gl::FRAMEBUFFER, self.id);
         gl::Viewport(0, 0, self.w, self.h);
     }
-    pub unsafe fn copy(&self, to: &Self, mask: u32) {
-        gl::BindFramebuffer(gl::READ_FRAMEBUFFER, self.id);
-        gl::BindFramebuffer(gl::DRAW_FRAMEBUFFER, to.id);
-        gl::BlitFramebuffer(0, 0, self.w, self.h, 0, 0, to.w, to.h, mask, gl::NEAREST);
-    }
 }
 impl Drop for Target {
     fn drop(&mut self) {
