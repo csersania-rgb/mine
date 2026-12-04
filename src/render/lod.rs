@@ -3,11 +3,15 @@ use super::{
     mesh::ChunkMesh,
     packed::{serial, Vertex},
 };
-use crate::{blocks::Block, textures, world::World};
+use crate::{
+    blocks::Block,
+    textures,
+    world::{World, CHUNK},
+};
 use macroquad::prelude::*;
 use std::collections::{HashMap, HashSet};
 type Tile = (i32, i32, i32);
-type Key = (i32, i32, i32, u8);
+type Key = (i32, i32, i32, u8, u64);
 
 fn coarse_edges((x, z, span): Tile, cover: &HashSet<Tile>) -> u8 {
     let parent = span * 2;
@@ -26,6 +30,8 @@ fn coarse_edges((x, z, span): Tile, cover: &HashSet<Tile>) -> u8 {
 #[derive(Default)]
 pub struct Clipmap {
     pub(super) tiles: HashMap<Key, ChunkMesh>,
+    modified: HashMap<IVec2, u64>,
+    splits: HashSet<Tile>,
     queue: Vec<Key>,
     wanted: HashSet<Key>,
     staged: HashMap<Key, ChunkMesh>,
@@ -34,19 +40,28 @@ pub struct Clipmap {
     pub revision: u64,
 }
 struct PatchWorker {
-    jobs: std::sync::mpsc::Sender<Key>,
+    jobs: std::sync::mpsc::Sender<(Key, Option<World>)>,
     results: std::sync::mpsc::Receiver<(Key, ChunkMesh)>,
     busy: HashSet<Key>,
 }
 impl PatchWorker {
     fn new(world: &World) -> Self {
-        let sample = world.mesh_snapshot(IVec2::splat(-8));
-        let (jobs, requests) = std::sync::mpsc::channel::<Key>();
+        let sample = World::new(world.landscape, world.seed(), Default::default());
+        let (jobs, requests) = std::sync::mpsc::channel::<(Key, Option<World>)>();
         let (output, results) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            for key in requests {
-                let (x, z, s, edges) = key;
-                if output.send((key, patch(&sample, x, z, s, edges))).is_err() {
+            for (key, edited) in requests {
+                let (x, z, span, edges, _) = key;
+                let tile = if let Some(mut world) = edited {
+                    let chunk = ivec2(x, z) / CHUNK;
+                    world.load_neighbours(chunk);
+                    let mut mesh = super::mesh::build(&world, chunk.x, chunk.y, None);
+                    mesh.bounds[3] = EDITED_TILE;
+                    mesh
+                } else {
+                    patch(&sample, x, z, span, edges)
+                };
+                if output.send((key, tile)).is_err() {
                     break;
                 }
             }
@@ -58,7 +73,16 @@ impl PatchWorker {
         }
     }
 }
-fn patches(out: &mut HashSet<Tile>, p: IVec2, span: i32, eye: IVec2, range: i32, size: i32) {
+pub(super) const EDITED_TILE: f32 = -641.;
+fn patches(
+    splits: &HashSet<Tile>,
+    out: &mut HashSet<Tile>,
+    p: IVec2,
+    span: i32,
+    eye: IVec2,
+    range: i32,
+    size: i32,
+) {
     if p.min_element() >= size || p.x >= size || p.y >= size || p.x + span <= 0 || p.y + span <= 0 {
         return;
     }
@@ -68,11 +92,11 @@ fn patches(out: &mut HashSet<Tile>, p: IVec2, span: i32, eye: IVec2, range: i32,
     if nearest > range as f32 + 32. {
         return;
     }
-    if span > 32 && nearest < (span * 2) as f32 {
+    if (span > 32 && nearest < (span * 2) as f32) || splits.contains(&(p.x, p.y, span)) {
         let half = span / 2;
         for dz in [0, half] {
             for dx in [0, half] {
-                patches(out, p + ivec2(dx, dz), half, eye, range, size);
+                patches(splits, out, p + ivec2(dx, dz), half, eye, range, size);
             }
         }
     } else {
@@ -80,12 +104,43 @@ fn patches(out: &mut HashSet<Tile>, p: IVec2, span: i32, eye: IVec2, range: i32,
     }
 }
 impl Clipmap {
+    pub fn new(world: &World) -> Self {
+        let mut map = Self::default();
+        for k in world.edited_chunks().collect::<HashSet<_>>() {
+            map.edited(k);
+        }
+        map
+    }
+    pub fn edited(&mut self, k: IVec2) {
+        let version = serial();
+        if self.modified.insert(k, version).is_none() {
+            // Refine one ring at each scale so exact chunks meet a graded heightfield.
+            for exponent in 5..=11 {
+                let span = 1 << exponent;
+                let origin = k * CHUNK / span * span;
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        self.splits
+                            .insert((origin.x + dx * span, origin.y + dz * span, span));
+                    }
+                }
+            }
+        }
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if let Some(v) = self.modified.get_mut(&(k + ivec2(dx, dz))) {
+                    *v = version;
+                }
+            }
+        }
+        self.anchor = None;
+    }
     pub fn settled(&self) -> bool {
         self.queue.is_empty()
             && self.staged.is_empty()
             && self.worker.as_ref().is_none_or(|w| w.busy.is_empty())
     }
-    pub fn update(&mut self, world: &World, eye: Vec3, distance: i32) {
+    pub fn update(&mut self, world: &World, eye: Vec3, distance: i32, atlas: Option<&Texture2D>) {
         let anchor = eye.xz().as_ivec2() / 32;
         if self.anchor != Some((anchor, distance, world.near)) {
             let mut wanted = HashSet::new();
@@ -98,6 +153,7 @@ impl Clipmap {
                         ..=(center.x + distance + 64) / 2048
                     {
                         patches(
+                            &self.splits,
                             &mut wanted,
                             ivec2(x, z) * 2048,
                             2048,
@@ -110,7 +166,21 @@ impl Clipmap {
             }
             let wanted: HashSet<Key> = wanted
                 .iter()
-                .map(|&tile| (tile.0, tile.1, tile.2, coarse_edges(tile, &wanted)))
+                .map(|&tile| {
+                    let chunk = ivec2(tile.0, tile.1) / CHUNK;
+                    let revision = if tile.2 == CHUNK {
+                        self.modified.get(&chunk).copied().unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    (
+                        tile.0,
+                        tile.1,
+                        tile.2,
+                        coarse_edges(tile, &wanted),
+                        revision,
+                    )
+                })
                 .collect();
             self.staged.retain(|k, _| wanted.contains(k));
             self.wanted = wanted.clone();
@@ -118,7 +188,7 @@ impl Clipmap {
                 .into_iter()
                 .filter(|k| !self.tiles.contains_key(k) && !self.staged.contains_key(k))
                 .collect();
-            self.queue.sort_by_key(|&(x, z, s, _)| {
+            self.queue.sort_by_key(|&(x, z, s, _, _)| {
                 std::cmp::Reverse((ivec2(x + s / 2, z + s / 2) - center).length_squared())
             });
             self.revision = serial();
@@ -134,16 +204,22 @@ impl Clipmap {
             return;
         }
         let worker = self.worker.get_or_insert_with(|| PatchWorker::new(world));
-        while let Ok((k, m)) = worker.results.try_recv() {
+        while let Ok((k, mut m)) = worker.results.try_recv() {
             worker.busy.remove(&k);
             if self.wanted.contains(&k) {
+                if k.4 != 0 {
+                    for batch in &mut m.batches {
+                        batch.texture = atlas.cloned();
+                    }
+                }
                 self.staged.insert(k, m);
             }
         }
         while worker.busy.len() < 4 {
             let Some(k) = self.queue.pop() else { break };
             if worker.busy.insert(k) {
-                worker.jobs.send(k).expect("clipmap worker");
+                let snapshot = (k.4 != 0).then(|| world.mesh_snapshot(ivec2(k.0, k.1) / CHUNK));
+                worker.jobs.send((k, snapshot)).expect("clipmap worker");
             }
         }
         // Publish a complete replacement cover in one frame. Never draw overlapping
@@ -625,6 +701,57 @@ fn patch(world: &World, x: i32, z: i32, span: i32, edges: u8) -> ChunkMesh {
 mod tests {
     use super::*;
     use crate::world::Landscape;
+
+    #[test]
+    fn distant_build_keeps_and_updates_saved_blocks_after_unload() {
+        let mut world = World::new(crate::world::Landscape::Mainland, 41729, Default::default());
+        let start = world.start_column();
+        let chunk = start / CHUNK;
+        let p = chunk * CHUNK + ivec2(3, 7);
+        let base = world.overview(p).0 + 1;
+        world.load_neighbours(chunk);
+        for dy in 0..24 {
+            world.edit(ivec3(p.x, base + dy, p.y), Block::Planks);
+        }
+        let edits = world.edits.clone();
+        let mut world = World::new(world.landscape, world.seed(), edits);
+        world.near = 96;
+        let mut lod = Clipmap::new(&world);
+        let eye = vec3(p.x as f32 + 150., base as f32 + 30., p.y as f32);
+        let top = |lod: &mut Clipmap, w: &World| {
+            let timeout = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                lod.update(w, eye, 224, None);
+                if lod.settled() {
+                    break;
+                }
+                assert!(std::time::Instant::now() < timeout);
+                std::thread::yield_now();
+            }
+            let mesh = lod
+                .tiles
+                .iter()
+                .find(|(k, _)| k.0 == chunk.x * CHUNK && k.1 == chunk.y * CHUNK && k.4 != 0)
+                .unwrap()
+                .1;
+            mesh.batches
+                .iter()
+                .flat_map(|m| m.vertices.as_chunks::<4>().0)
+                .filter(|q| {
+                    q[0].normal.x == 1.
+                        && q[0].position.x == p.x as f32
+                        && q[0].position.z == p.y as f32
+                })
+                .map(|q| q[0].position.y as i32)
+                .max()
+                .unwrap()
+        };
+        assert_eq!(top(&mut lod, &world), base + 24);
+        world.load_neighbours(chunk);
+        world.edit(ivec3(p.x, base + 23, p.y), Block::Air);
+        lod.edited(chunk);
+        assert_eq!(top(&mut lod, &world), base + 23);
+    }
 
     #[test]
     fn fine_edge_matches_coarse_height_colour_and_normal() {

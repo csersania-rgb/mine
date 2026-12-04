@@ -254,7 +254,7 @@ impl Session {
         }
         let entered = self.ignore_delta;
         self.ignore_delta = false;
-        let [forward, back, left, right, jump, sprint, crouch] = s.keys;
+        let [forward, back, left, right, jump, sprint, crouch, _, toss] = s.keys;
         let active = |k| is_key_down(k) || is_key_pressed(k);
         let held = |k| i32::from(active(k)) as f32;
         let motion = Motion {
@@ -274,7 +274,7 @@ impl Session {
             }
         }
         self.advance_time(get_frame_time());
-        if is_key_pressed(KeyCode::Q) {
+        if is_key_pressed(toss) {
             self.toss(
                 self.slot,
                 is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl),

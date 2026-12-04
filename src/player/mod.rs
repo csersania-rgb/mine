@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 const RADIUS: f32 = 0.29;
 const HEIGHT: f32 = 1.78;
+const CROUCHED_HEIGHT: f32 = 1.35;
 const GAP: f32 = 0.001;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -12,6 +13,8 @@ pub struct Pose {
     pub feet: [f32; 3],
     pub yaw: f32,
     pub pitch: f32,
+    #[serde(default)]
+    pub crouched: bool,
 }
 
 pub struct Motion {
@@ -63,8 +66,9 @@ impl Player {
                 && feet.y <= world.landscape.top() as f32 + 8.0
                 && p.yaw.is_finite()
                 && p.pitch.is_finite()
-                && !Self::collides(world, feet)
+                && !Self::overlaps(world, feet, CROUCHED_HEIGHT)
             {
+                player.crouched = p.crouched || Self::collides(world, feet);
                 player.feet = feet;
                 player.yaw = p.yaw;
                 player.pitch = p.pitch.clamp(-1.54, 1.54);
@@ -78,6 +82,7 @@ impl Player {
             feet: self.feet.to_array(),
             yaw: self.yaw,
             pitch: self.pitch,
+            crouched: self.crouched,
         }
     }
     pub fn eye(&self) -> Vec3 {
@@ -179,7 +184,7 @@ impl Player {
 
     fn height(&self) -> f32 {
         if self.crouched {
-            1.35
+            CROUCHED_HEIGHT
         } else {
             HEIGHT
         }

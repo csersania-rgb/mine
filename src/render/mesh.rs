@@ -149,7 +149,7 @@ fn water_corner(world: &World, corner: IVec3) -> (f32, u32) {
     ]);
     (corner.y as f32 + 0.88 + sum as f32 / n, packed)
 }
-fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) -> ChunkMesh {
+pub(super) fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) -> ChunkMesh {
     let empty = || Mesh {
         vertices: Vec::new(),
         indices: Vec::new(),
@@ -184,6 +184,7 @@ fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) -> ChunkMes
         }
         if block == Block::Grass
             && world.get(cell + IVec3::Y) == Block::Air
+            && !world.removed(cell + IVec3::Y)
             && hash(world.seed() ^ 640, cell.x, cell.z) % 100 < 68
         {
             grass(
@@ -424,7 +425,7 @@ impl Terrain {
             worker: None,
             size: world.landscape.size(),
             meshes: HashMap::new(),
-            horizon: Default::default(),
+            horizon: super::lod::Clipmap::new(world),
             identity: super::packed::serial(),
             revision: super::packed::serial(),
             edit_revision: super::packed::serial(),
@@ -446,7 +447,7 @@ impl Terrain {
     pub fn stream(&mut self, world: &mut World, eye: Vec3, distance: i32, atlas: &Texture2D) {
         let center = eye.xz().floor().as_ivec2() / CHUNK;
         let start = Instant::now();
-        self.horizon.update(world, eye, distance);
+        self.horizon.update(world, eye, distance, Some(atlas));
         let radius = (distance.min(world.near + 24) + CHUNK - 1) / CHUNK + 1;
         if self.window != Some((center, radius)) {
             self.revision = super::packed::serial();
@@ -535,6 +536,7 @@ impl Terrain {
     pub fn rebuild(&mut self, world: &World, p: IVec3, atlas: &Texture2D) {
         self.edit_revision = super::packed::serial();
         self.revision = super::packed::serial();
+        self.horizon.edited(p.xz() / CHUNK);
         for z in (p.z - 1).div_euclid(CHUNK)..=(p.z + 1) / CHUNK {
             for x in (p.x - 1).div_euclid(CHUNK)..=(p.x + 1) / CHUNK {
                 if let Some(mesh) = self.meshes.get_mut(&ivec2(x, z)) {
@@ -581,6 +583,31 @@ impl Terrain {
 mod tests {
     use super::*;
     use crate::world::Landscape;
+
+    #[test]
+    fn removed_grass_stays_absent_in_worker_mesh_after_reload() {
+        let mut world = World::new(Landscape::Classic, 8, Default::default());
+        world.load_neighbours(IVec2::ZERO);
+        let p = (2..14)
+            .map(|x| ivec3(x, 57, 8))
+            .find(|p| hash(8 ^ 640, p.x, p.z) % 100 < 68)
+            .unwrap();
+        world.edit(p - IVec3::Y, Block::Grass);
+        world.edit(p, Block::TallGrass);
+        let has_blades = |w: &World| {
+            let mesh = build(w, 0, 0, None);
+            mesh.batches.iter().flat_map(|m| &m.vertices).any(|v| {
+                v.uv == textures::uv(textures::GRASS_BLADES)[0]
+                    && v.position.distance(p.as_vec3() + Vec3::splat(0.5)) < 1.
+            })
+        };
+        assert!(has_blades(&world));
+        world.edit(p, Block::Air);
+        let restored = World::new(world.landscape, world.seed(), world.edits);
+        let mut snapshot = restored.mesh_snapshot(IVec2::ZERO);
+        snapshot.load_neighbours(IVec2::ZERO);
+        assert!(!has_blades(&snapshot));
+    }
 
     #[test]
     fn forest_keeps_upright_stems_birch_bark_and_ground_beneath_trunks() {

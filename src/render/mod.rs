@@ -118,6 +118,12 @@ impl Renderer {
         }
     }
 
+    pub fn presented(&self) -> (crate::settings::Aa, crate::settings::Upscale) {
+        self.advanced
+            .as_ref()
+            .and_then(gpu::Renderer::presented)
+            .unwrap_or_default()
+    }
     pub fn diagnostics(&self) -> Vec<String> {
         self.advanced.as_ref().map_or_else(
             || vec!["OpenGL · базовый режим".into()],
@@ -228,6 +234,13 @@ impl Renderer {
             draw_plane(vec3(x, water_y, z), vec2(w, h) * 0.5, None, ocean);
         }
         for tile in terrain.horizon.tiles.values() {
+            if tile.bounds[3] == lod::EDITED_TILE {
+                let chunk =
+                    ivec2(tile.bounds[0] as i32, tile.bounds[1] as i32) / crate::world::CHUNK;
+                if terrain.meshes.contains_key(&chunk) {
+                    continue;
+                }
+            }
             for mesh in &tile.batches {
                 draw_mesh(mesh);
             }

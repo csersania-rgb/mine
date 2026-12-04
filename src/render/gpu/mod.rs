@@ -37,7 +37,16 @@ pub fn dlss_available() -> bool {
 pub fn fsr_available(mode: Upscale) -> bool {
     temporal::available(mode)
 }
+pub fn effective_upscale(mode: Upscale) -> Upscale {
+    match mode {
+        _ if !active() => Upscale::Native,
+        Upscale::Dlss if !dlss_available() => Upscale::Native,
+        Upscale::Fsr2 | Upscale::Fsr3 if !fsr_available(mode) => Upscale::Native,
+        mode => mode,
+    }
+}
 struct Pipeline {
+    presented: (Aa, Upscale),
     temporal: temporal::FidelityFx,
     vao: u32,
     world: Program,
@@ -99,6 +108,9 @@ impl Renderer {
                 pending: Some((device, dlss)),
             })
         }
+    }
+    pub fn presented(&self) -> Option<(Aa, Upscale)> {
+        self.pipeline.as_ref().map(|p| p.presented)
     }
     pub fn prepare(&mut self) -> bool {
         if self.pipeline.is_some() {
@@ -233,6 +245,7 @@ impl Pipeline {
             prev_jitter: Vec2::ZERO,
             prev_forward: Vec3::ZERO,
             prev_mode: None,
+            presented: (Aa::Off, Upscale::Native),
             world_id: 0,
             frame: 0,
             timers,
@@ -312,9 +325,9 @@ impl Pipeline {
             gl::Enable(gl::MULTISAMPLE);
             let ow = (screen_width() * screen_dpi_scale()).round().max(1.) as i32;
             let oh = (screen_height() * screen_dpi_scale()).round().max(1.) as i32;
-            let dlss = s.upscale == Upscale::Dlss && dlss_available();
-            let fsr =
-                matches!(s.upscale, Upscale::Fsr2 | Upscale::Fsr3) && fsr_available(s.upscale);
+            let upscale = effective_upscale(s.upscale);
+            let dlss = upscale == Upscale::Dlss;
+            let fsr = matches!(upscale, Upscale::Fsr2 | Upscale::Fsr3);
             let reduced = s.upscale == Upscale::Fsr || dlss || fsr;
             let (w, h) = if reduced {
                 ((ow * 2 / 3).max(1), (oh * 2 / 3).max(1))
@@ -599,8 +612,23 @@ impl Pipeline {
             } else if s.aa == Aa::Smaa {
                 result = self.effects.smaa(f);
             }
-            self.effects
-                .display(result, f, reduced && result.0 != f.up.color.0);
+            let temporal = result.0 == f.up.color.0;
+            let spatial = reduced && !temporal;
+            self.presented = (
+                if temporal || (s.aa == Aa::Msaa && f.multi.is_none()) {
+                    Aa::Off
+                } else {
+                    s.aa
+                },
+                if temporal {
+                    upscale
+                } else if spatial {
+                    Upscale::Fsr
+                } else {
+                    Upscale::Native
+                },
+            );
+            self.effects.display(result, f, spatial);
             if timing {
                 gl::EndQuery(gl::TIME_ELAPSED);
                 self.issued[timer] = true;

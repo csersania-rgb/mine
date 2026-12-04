@@ -216,6 +216,17 @@ impl World {
             }
         }
     }
+    pub fn edited_chunks(&self) -> impl Iterator<Item = IVec2> + '_ {
+        let size = self.landscape.size() as u64;
+        self.edits.keys().filter_map(move |index| {
+            let column = index / self.stride();
+            (column < size * size)
+                .then(|| ivec2((column % size) as i32, (column / size) as i32) / CHUNK)
+        })
+    }
+    pub fn removed(&self, cell: IVec3) -> bool {
+        self.in_bounds(cell) && self.edits.get(&self.index(cell)) == Some(&Block::Air)
+    }
     pub fn mesh_snapshot(&self, key: IVec2) -> Self {
         let mut snapshot = Self::new(self.landscape, self.seed, Edits::new());
         for z in -1..=1 {
@@ -224,6 +235,19 @@ impl World {
                 if let Some(c) = self.chunks.get(&k) {
                     snapshot.chunks.insert(k, Arc::clone(c));
                 }
+            }
+        }
+        // Workers can generate absent neighbours after the edited area has been unloaded.
+        if !self.edits.is_empty() {
+            let size = self.landscape.size();
+            let lo = ((key - IVec2::ONE) * CHUNK).clamp(IVec2::ZERO, IVec2::splat(size));
+            let hi = ((key + IVec2::splat(2)) * CHUNK).clamp(IVec2::ZERO, IVec2::splat(size));
+            for z in lo.y..hi.y {
+                let start = self.index(ivec3(lo.x, self.landscape.bottom(), z));
+                let end = start + (hi.x - lo.x) as u64 * self.stride();
+                snapshot
+                    .edits
+                    .extend(self.edits.range(start..end).map(|(&k, &v)| (k, v)));
             }
         }
         snapshot.facing = self.facing.clone();

@@ -257,7 +257,7 @@ impl App {
             }
         }
 
-        if is_key_pressed(KeyCode::E) {
+        if is_key_pressed(self.settings.keys[7]) {
             if self.page == Page::Inventory {
                 shortcut = Some(Action::Go(Page::Play));
             } else if self.page == Page::Play {
@@ -350,6 +350,7 @@ impl App {
                 &self.atlas,
                 &mut self.menu,
                 self.session.as_mut().unwrap(),
+                self.settings.keys[8],
             ),
             Page::Home => ui::home(&ui, &self.atlas),
             Page::Create => ui::create(&ui, &mut self.menu),
@@ -384,12 +385,13 @@ impl App {
                     rows.extend(s.terrain.diagnostics());
                 }
                 rows.extend(self.renderer.diagnostics());
+                let (aa, upscale) = self.renderer.presented();
                 rows.push(format!(
                     "{} × {}   {:?}   {:?}",
                     screen_width() as i32,
                     screen_height() as i32,
-                    self.settings.aa,
-                    self.settings.upscale
+                    aa,
+                    upscale
                 ));
             }
             let w = rows.iter().map(|v| ui.width(v, 14.)).fold(0., f32::max) + 20.;

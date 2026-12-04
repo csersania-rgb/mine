@@ -128,7 +128,13 @@ impl Store {
             let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            let data = self.load(id)?;
+            let data = match self.load(id) {
+                Ok(save) => save,
+                Err(error) => {
+                    eprintln!("Mine: skipping {}: {error}", path.display());
+                    continue;
+                }
+            };
             entries.push(Entry {
                 id: id.to_owned(),
                 name: data.name,

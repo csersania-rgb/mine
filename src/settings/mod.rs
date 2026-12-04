@@ -1,7 +1,7 @@
 use macroquad::prelude::KeyCode;
 use serde::{Deserialize, Serialize};
 
-pub const ACTIONS: [&str; 7] = [
+pub const ACTIONS: [&str; 9] = [
     "Вперёд",
     "Назад",
     "Влево",
@@ -9,6 +9,8 @@ pub const ACTIONS: [&str; 7] = [
     "Прыжок",
     "Бег",
     "Присесть",
+    "Инвентарь",
+    "Выбросить",
 ];
 pub const DISTANCE_RANGE: (i32, i32) = (48, 10_000);
 
@@ -64,7 +66,7 @@ pub struct Settings {
     pub sensitivity: i32,
     pub swap_mouse: bool,
     #[serde(with = "bindings")]
-    pub keys: [KeyCode; 7],
+    pub keys: [KeyCode; 9],
 }
 
 impl Default for Settings {
@@ -88,7 +90,7 @@ impl Default for Settings {
             volume: 70,
             sensitivity: 50,
             swap_mouse: false,
-            keys: [W, S, A, D, Space, LeftShift, LeftControl],
+            keys: [W, S, A, D, Space, LeftShift, LeftControl, E, Q],
         }
     }
 }
@@ -182,13 +184,13 @@ pub fn key_name(key: KeyCode) -> &'static str {
 mod bindings {
     use super::*;
     use serde::{Deserializer, Serializer};
-    pub fn serialize<S: Serializer>(keys: &[KeyCode; 7], serializer: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer>(keys: &[KeyCode; 9], serializer: S) -> Result<S::Ok, S::Error> {
         keys.map(|key| KEYS.iter().find(|(k, _)| *k == key).unwrap().1)
             .serialize(serializer)
     }
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[KeyCode; 7], D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[KeyCode; 9], D::Error> {
         let names = Vec::<String>::deserialize(d)?;
-        if !(6..=7).contains(&names.len()) {
+        if !matches!(names.len(), 6 | 7 | 9) {
             return Err(serde::de::Error::custom("invalid bindings"));
         }
         let mut keys = Settings::default().keys;
@@ -199,12 +201,11 @@ mod bindings {
                 .ok_or_else(|| serde::de::Error::custom("unknown key"))?
                 .0;
         }
-        if names.len() == 6 && keys[..6].contains(&keys[6]) {
-            keys[6] = KEYS
-                .iter()
-                .find(|(key, _)| !keys[..6].contains(key))
-                .unwrap()
-                .0;
+        for i in names.len()..keys.len() {
+            if !keys[..i].contains(&keys[i]) {
+                continue;
+            }
+            keys[i] = KEYS.iter().find(|(key, _)| !keys.contains(key)).unwrap().0;
         }
         Ok(keys)
     }

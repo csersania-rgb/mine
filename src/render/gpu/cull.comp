@@ -9,6 +9,7 @@ uniform mat4 VP;
 uniform vec3 Origin,Eye;
 uniform int Count,Shadow;
 uniform float Range,Near;uniform float TreeRange; uniform int ReadyAll; uniform float TerrainRange;
+layout(binding=9) uniform sampler2D Ready;
 layout(binding=13) uniform sampler2D HiZ;
 void main(){
     int id=int(gl_GlobalInvocationID.x); if(id>=Count)return;
@@ -35,6 +36,12 @@ void main(){
     float farthest=length(max(abs(low.xz-Eye.xz),abs(high.xz-Eye.xz)));
     if(ReadyAll!=0 && c.bounds.w < -512. && farthest < min(Near,TreeRange)-18.) visible=false;
     if(c.bounds.w >= -512. && TerrainRange>Near && distance((low.xz+high.xz)*.5,Eye.xz)>Near) visible=false;
+    if(c.bounds.w == -641.){
+        // An edited LOD tile covers exactly one native chunk.
+        vec2 center=c.bounds.xy+c.bounds.zz*.5;
+        ivec2 chunk=ivec2(floor(c.bounds.xy/16.));
+        if(distance(center,Eye.xz)<=Near && texelFetch(Ready,chunk&63,0).r>.1)visible=false;
+    }
     if(Shadow==3 && c.bounds.w< -512.)visible=false;
     bool inView=visible;
     if(visible && Shadow==0 && projectable){

@@ -547,10 +547,10 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
                     menu.binding = None;
                 }
             }
-            ui.text("Ломать / ставить", x, y + 353., 17., CREAM);
+            ui.text("Ломать / ставить", x, y + 394., 17., CREAM);
             if ui.small(
                 x + 301.,
-                y + 332.,
+                y + 373.,
                 225.,
                 if s.swap_mouse {
                     "ПКМ / ЛКМ"
@@ -561,13 +561,7 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
             ) {
                 s.swap_mouse = !s.swap_mouse;
             }
-            ui.text(
-                "1–9 — хотбар, E — инвентарь, F5 — камера.",
-                x,
-                y + 401.,
-                15.,
-                MUTED,
-            );
+            ui.text("1–9 — хотбар, F5 — камера.", x, y + 439., 15., MUTED);
         }
     }
     if ui.button(x, y + 493., 800., "Сохранить и вернуться", true) {
@@ -600,9 +594,8 @@ fn graphics_effects(ui: &Ui, x: f32, y: f32, s: &mut Settings, dragging: &mut bo
     ui.slider(x, y + 474., 382., &mut s.motion_blur, (0, 100), dragging);
     let dlss_available = crate::render::gpu::dlss_available();
     ui.text("Сглаживание", x, y + 150., 17., CREAM);
-    if (s.upscale == Upscale::Dlss && dlss_available)
-        || matches!(s.upscale, Upscale::Fsr2 | Upscale::Fsr3)
-    {
+    let active = crate::render::gpu::effective_upscale(s.upscale);
+    if matches!(active, Upscale::Dlss | Upscale::Fsr2 | Upscale::Fsr3) {
         ui.text("Встроено в масштабирование", x, y + 184., 16., GOLD);
     } else {
         for (i, (mode, label)) in [
@@ -637,7 +630,7 @@ fn graphics_effects(ui: &Ui, x: f32, y: f32, s: &mut Settings, dragging: &mut bo
             ui.center(label, left + 36., y + 260., 15., MUTED);
         } else if mode == Upscale::Dlss && !dlss_available {
             ui.center("DLSS", left + 36., y + 260., 15., MUTED);
-        } else if ui.small(left, y + 238., 72., label, s.upscale == mode) {
+        } else if ui.small(left, y + 238., 72., label, active == mode) {
             s.upscale = mode;
         }
     }
@@ -738,6 +731,7 @@ pub fn inventory(
     atlas: &Texture2D,
     menu: &mut Menu,
     s: &mut crate::game::Session,
+    toss: KeyCode,
 ) -> Action {
     let (x, y) = ui.panel(640., 530., "Инвентарь");
     if s.player.creative {
@@ -845,7 +839,7 @@ pub fn inventory(
                 menu.selected = None;
             }
         }
-        if let Some(i) = hover_slot.filter(|_| is_key_pressed(KeyCode::Q)) {
+        if let Some(i) = hover_slot.filter(|_| is_key_pressed(toss)) {
             s.toss(
                 i,
                 is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl),

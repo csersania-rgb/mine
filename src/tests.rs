@@ -29,6 +29,7 @@ fn platform() -> (World, Player) {
             feet: [6.5, 51.001, 24.5],
             yaw: 0.0,
             pitch: 0.0,
+            crouched: false,
         }),
     );
     (world, player)
@@ -204,6 +205,10 @@ fn settings_round_trip_and_key_conflicts_swap() {
     settings.bind(0, KeyCode::S);
     assert_eq!(settings.keys[1], KeyCode::W);
     settings.bind(4, KeyCode::J);
+    settings.bind(0, KeyCode::E);
+    settings.bind(4, KeyCode::Q);
+    assert_eq!(settings.keys[7], KeyCode::S);
+    assert_eq!(settings.keys[8], KeyCode::J);
     store.save_settings(&settings).unwrap();
     let restored = Store(dir.path().into()).settings().unwrap();
     assert_eq!(
@@ -272,6 +277,7 @@ fn distant_chunks_unload_and_restore_edits_in_either_visit_order() {
         feet: [p.x as f32 + 0.5, 58.001, p.z as f32 + 0.5],
         pitch: 0.0,
         yaw: 0.4,
+        crouched: false,
     };
     store
         .save(
@@ -365,6 +371,7 @@ fn character_stops_at_the_far_map_boundary() {
             feet: (cell.as_vec3() + vec3(0.5, 1.001, 0.5)).into(),
             yaw: std::f32::consts::FRAC_PI_2,
             pitch: 0.,
+            crouched: false,
         }),
     );
     for _ in 0..40 {
@@ -658,6 +665,7 @@ fn diagonal_flight_retains_speed_at_large_world_coordinates() {
             feet: start.to_array(),
             yaw: 0.,
             pitch: 0.,
+            crouched: false,
         }),
     );
     p.command("/cm");
@@ -736,5 +744,67 @@ fn daylight_wraps_at_midnight_and_resumes_from_save() {
             .world
             .time,
         1
+    );
+}
+
+#[test]
+fn malformed_world_does_not_block_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store(dir.path().into());
+    let session = Save {
+        version: 7,
+        name: "Healthy".into(),
+        seed: 42,
+        edits: Default::default(),
+        pose: None,
+        slot: 0,
+        creative: false,
+        progress: Default::default(),
+    };
+    store.save("healthy", &session).unwrap();
+    let bad = dir.path().join("worlds/broken.json");
+    std::fs::write(&bad, "{").unwrap();
+    assert_eq!(store.worlds().unwrap()[0].id, "healthy");
+    assert_eq!(std::fs::read_to_string(bad).unwrap(), "{");
+}
+
+#[test]
+fn crouched_pose_reopens_under_a_low_ceiling() {
+    let (mut world, mut player) = platform();
+    world.edit(ivec3(6, 51, 24), Block::RootHalf);
+    world.edit(ivec3(6, 53, 24), Block::Stone);
+    player.feet.y = 51.501;
+    player.update(
+        &world,
+        &Motion {
+            crouch: true,
+            ..still()
+        },
+        1. / 60.,
+    );
+    let mut pose = serde_json::to_value(player.pose()).unwrap();
+    assert_eq!(pose["crouched"], true);
+    for legacy in [false, true] {
+        if legacy {
+            pose.as_object_mut().unwrap().remove("crouched");
+        }
+        let restored = Player::spawn(&world, Some(serde_json::from_value(pose.clone()).unwrap()));
+        assert_eq!(restored.feet, player.feet);
+        assert!(restored.crouched);
+    }
+}
+
+#[test]
+fn legacy_movement_bindings_get_distinct_inventory_and_toss_keys() {
+    let s: Settings = serde_json::from_value(serde_json::json!({
+        "keys":["E","Q","A","D","Space","LeftShift","LeftControl"]}))
+    .unwrap();
+    assert_eq!(&s.keys[..2], &[KeyCode::E, KeyCode::Q]);
+    assert_eq!(
+        s.keys
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        9
     );
 }
