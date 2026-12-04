@@ -38,7 +38,14 @@ pub async fn run() {
         anisotropy: 16,
         aa,
         dof: args.iter().any(|v| v == "--dof"),
-        upscale: if args.iter().any(|v| v == "--fsr") {
+        motion_blur: option("--motion-blur")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+        upscale: if args.iter().any(|v| v == "--fsr2") {
+            Upscale::Fsr2
+        } else if args.iter().any(|v| v == "--fsr3") {
+            Upscale::Fsr3
+        } else if args.iter().any(|v| v == "--fsr") {
             Upscale::Fsr
         } else {
             Upscale::Native
@@ -66,6 +73,22 @@ pub async fn run() {
     let spawn = world.start_column();
     world.load_neighbours(spawn / CHUNK);
     let mut player = Player::spawn(&world, None);
+    let wall = args.iter().any(|arg| arg == "--occlusion-wall");
+    let wall_eye = vec3(
+        spawn.x as f32 + 0.5,
+        world.overview(spawn).0 as f32 + 8.,
+        spawn.y as f32 + 0.5,
+    );
+    if wall {
+        let center = wall_eye.floor().as_ivec3() - IVec3::Z * 8;
+        for x in -17..=17 {
+            let column = center + IVec3::X * x;
+            world.load(column.xz() / CHUNK);
+            for y in -12..=12 {
+                world.edit(column + IVec3::Y * y, crate::blocks::Block::Stone);
+            }
+        }
+    }
     if crossing.is_some() {
         let centre = ivec2(63707, 64480);
         world.load_neighbours(centre / CHUNK);
@@ -165,15 +188,16 @@ pub async fn run() {
         } else {
             vec3(d.x, -0.19, d.y).normalize()
         };
-        let (eye, forward) =
-            if let Some(height) = option("--altitude").and_then(|v| v.parse::<f32>().ok()) {
-                (
-                    vec3(player.feet.x, height, player.feet.z),
-                    vec3(d.x, -0.9, d.y).normalize(),
-                )
-            } else {
-                (player.eye(), forward)
-            };
+        let (eye, forward) = if wall {
+            (wall_eye, -Vec3::Z)
+        } else if let Some(height) = option("--altitude").and_then(|v| v.parse::<f32>().ok()) {
+            (
+                vec3(player.feet.x, height, player.feet.z),
+                vec3(d.x, -0.9, d.y).normalize(),
+            )
+        } else {
+            (player.eye(), forward)
+        };
         if let Some(time) = option("--time").and_then(|v| v.parse::<u16>().ok()) {
             world.time = time % 24000;
         } else {

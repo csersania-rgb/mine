@@ -3,9 +3,11 @@ mod context;
 mod dlss;
 mod effects;
 mod glutil;
+mod hiz;
 mod materials;
 mod shadows;
 mod targets;
+mod temporal;
 use self::{
     batch::{Batch, Pass},
     effects::Effects,
@@ -32,12 +34,17 @@ pub fn active() -> bool {
 pub fn dlss_available() -> bool {
     dlss::available()
 }
+pub fn fsr_available(mode: Upscale) -> bool {
+    temporal::available(mode)
+}
 struct Pipeline {
+    temporal: temporal::FidelityFx,
     vao: u32,
     world: Program,
     depth: Program,
     cull: Program,
     sky: Program,
+    hiz: hiz::Hierarchy,
     cloud_noise: Texture,
     effects: Effects,
     batch: Batch,
@@ -50,6 +57,8 @@ struct Pipeline {
     frame: usize,
     prev: Mat4,
     prev_origin: Vec3,
+    prev_jitter: Vec2,
+    prev_forward: Vec3,
     prev_mode: Option<(Aa, Upscale)>,
     world_id: u64,
     timers: [u32; 4],
@@ -79,6 +88,7 @@ impl Renderer {
             let device = CStr::from_ptr(gl::GetString(gl::RENDERER).cast())
                 .to_string_lossy()
                 .into_owned();
+            temporal::probe();
             let dlss = dlss::Bridge::new(&device);
             drop(scope);
             ACTIVE.store(true, Ordering::Relaxed);
@@ -201,10 +211,12 @@ impl Pipeline {
         eprintln!("MINE GPU: {device}");
         Ok(Self {
             vao,
+            temporal: temporal::FidelityFx::new()?,
             world,
             depth,
             cull,
             sky,
+            hiz: hiz::Hierarchy::new()?,
             cloud_noise,
             effects,
             batch: Batch::new(),
@@ -216,6 +228,8 @@ impl Pipeline {
             frames: None,
             prev: Mat4::IDENTITY,
             prev_origin: Vec3::ZERO,
+            prev_jitter: Vec2::ZERO,
+            prev_forward: Vec3::ZERO,
             prev_mode: None,
             world_id: 0,
             frame: 0,
@@ -297,13 +311,25 @@ impl Pipeline {
             let ow = (screen_width() * screen_dpi_scale()).round().max(1.) as i32;
             let oh = (screen_height() * screen_dpi_scale()).round().max(1.) as i32;
             let dlss = s.upscale == Upscale::Dlss && dlss_available();
-            let reduced = s.upscale == Upscale::Fsr || dlss;
+            let fsr =
+                matches!(s.upscale, Upscale::Fsr2 | Upscale::Fsr3) && fsr_available(s.upscale);
+            let reduced = s.upscale == Upscale::Fsr || dlss || fsr;
             let (w, h) = if reduced {
                 ((ow * 2 / 3).max(1), (oh * 2 / 3).max(1))
             } else {
                 (ow, oh)
             };
-            let size = (w, h, ow, oh, if !dlss && s.aa == Aa::Msaa { 4 } else { 1 });
+            let size = (
+                w,
+                h,
+                ow,
+                oh,
+                if !dlss && !fsr && s.aa == Aa::Msaa {
+                    4
+                } else {
+                    1
+                },
+            );
             let resize = self.frames.as_ref().is_none_or(|f| f.size != size);
             if resize {
                 self.frames = Some(Frames::new(size));
@@ -315,7 +341,7 @@ impl Pipeline {
             let day = ((phase.sin() + 0.12) * 2.4).clamp(0., 1.);
             let solar = super::solar_direction(world.light_time());
             let sun = super::light_direction(world.light_time());
-            let jitter = if dlss || s.aa == Aa::Taa {
+            let jitter = if dlss || fsr || s.aa == Aa::Taa {
                 let halton = |mut n: usize, base: usize| {
                     let mut x = 0.;
                     let mut f = 1.;
@@ -326,10 +352,13 @@ impl Pipeline {
                     }
                     x - 0.5
                 };
-                vec2(halton(self.frame % 8 + 1, 2), halton(self.frame % 8 + 1, 3))
+                let phase = self.frame % if fsr { 18 } else { 8 } + 1;
+                vec2(halton(phase, 2), halton(phase, 3))
             } else {
                 Vec2::ZERO
             };
+            let far_plane =
+                (v.distance * 1.35).hypot((v.eye.y - world.landscape.bottom() as f32).max(400.));
             let vp = Mat4::from_translation(vec3(
                 2. * jitter.x / w as f32,
                 2. * jitter.y / h as f32,
@@ -338,7 +367,7 @@ impl Pipeline {
                 v.fov.to_radians(),
                 ow as f32 / oh as f32,
                 0.08,
-                (v.distance * 1.35).hypot((v.eye.y - world.landscape.bottom() as f32).max(400.)),
+                far_plane,
             ) * Mat4::look_at_rh(eye, eye + v.forward, Vec3::Y);
             self.batch.sync(terrain, v.eye);
             self.materials.bind(s.anisotropy);
@@ -349,8 +378,8 @@ impl Pipeline {
             if let Some(a) = avatar {
                 model.extend(packed::terrain(std::slice::from_ref(&a.items)));
                 packed::model(&a.legs, &mut model, origin.y);
-                packed::model(&a.body, &mut model, origin.y);
                 body = model.len();
+                packed::model(&a.body, &mut model, origin.y);
                 packed::model(&a.head, &mut model, origin.y);
                 casters = model.len();
                 model.extend(packed::terrain(std::slice::from_ref(&a.selection)));
@@ -427,6 +456,8 @@ impl Pipeline {
                 self.materials.volume.bind(7, gl::TEXTURE_3D);
                 gl::GenerateMipmap(gl::TEXTURE_3D);
             }
+            self.hiz
+                .build(&self.batch, &self.cull, vp, v.eye, world.near as f32);
             let scene = f.multi.as_ref().unwrap_or(&f.scene);
             scene.bind();
             gl::ClearColor(0., 0., 0., 1.);
@@ -488,6 +519,11 @@ impl Pipeline {
             f.post.bind();
             f.scene.color.bind(4, gl::TEXTURE_2D);
             f.scene.depth.as_ref().unwrap().bind(5, gl::TEXTURE_2D);
+            let valid = !resize
+                && self.world_id == terrain.identity
+                && self.prev_mode == Some((s.aa, s.upscale))
+                && self.prev_origin.distance(origin) < 24.
+                && self.prev_forward.dot(v.forward) > 0.75;
             let atmos = &self.effects.atmos;
             atmos.use_program();
             atmos.mat(c"Inv", vp.inverse());
@@ -497,18 +533,45 @@ impl Pipeline {
             atmos.f(c"Day", day);
             atmos.v3(c"Sun", sun);
             atmos.v3(c"Solar", solar);
+            atmos.v2(c"JitterDelta", self.prev_jitter - jitter);
+            atmos.mat(c"Prev", self.prev);
+            atmos.v3(c"Delta", origin - self.prev_origin);
+            atmos.f(
+                c"Blur",
+                if valid {
+                    s.motion_blur as f32 * 0.01
+                } else {
+                    0.
+                },
+            );
             atmos.i(c"Dof", s.dof as i32);
             atmos.f(c"Range", v.distance);
             triangle();
-            let valid = !resize
-                && self.world_id == terrain.identity
-                && self.prev_mode == Some((s.aa, s.upscale))
-                && self.prev_origin.distance(origin) < 24.;
             let mut result = &f.post.color;
-            if dlss
-                && self
-                    .dlss
-                    .evaluate(f, vp, self.prev, origin - self.prev_origin, jitter, !valid)
+            let reconstructed = fsr
+                && self.temporal.evaluate(
+                    s.upscale,
+                    f,
+                    temporal::Camera {
+                        vp,
+                        prev: self.prev,
+                        delta: origin - self.prev_origin,
+                        jitter,
+                        reset: !valid,
+                        far: far_plane,
+                        fov: v.fov.to_radians(),
+                    },
+                );
+            if reconstructed
+                || dlss
+                    && self.dlss.evaluate(
+                        f,
+                        vp,
+                        self.prev,
+                        origin - self.prev_origin,
+                        jitter,
+                        !valid,
+                    )
             {
                 result = &f.up.color;
             } else if s.aa == Aa::Taa {
@@ -535,6 +598,8 @@ impl Pipeline {
             }
             self.prev = vp;
             self.prev_origin = origin;
+            self.prev_jitter = jitter;
+            self.prev_forward = v.forward;
             self.prev_mode = Some((s.aa, s.upscale));
             self.world_id = terrain.identity;
             self.frame += 1;

@@ -10,7 +10,9 @@ float visibility(sampler2DShadow depth, mat4 projection, vec3 p) {
 uniform float Day;uniform vec3 Sun;uniform mat4 Inv,Light;uniform vec3 Eye,Origin;uniform int Dof;uniform float Range;
 layout(binding=11) uniform sampler3D WeatherNoise;
 layout(binding=12) uniform sampler2D Clouds;
-uniform vec3 Solar;
+uniform vec3 Solar,Delta;
+uniform mat4 Prev;
+uniform float Blur;uniform vec2 JitterDelta;
 vec3 skyColor(vec3 d){
  float mu=max(0.,dot(d,Sun));
  float horizon=exp(-max(d.y,0.)*3.2);
@@ -35,6 +37,24 @@ vec3 point(vec2 q){vec4 p=Inv*vec4(q*2.-1.,texture(Depth,q).r*2.-1.,1.);return p
 void main(){
  vec3 p=point(uv),direction=normalize(p-Eye);float dist=min(length(p-Eye),Range);
  vec2 pixel=1./textureSize(Scene,0);vec3 base=texture(Scene,uv).rgb;
+ if(Blur>0. && texture(Depth,uv).r<1.){
+    vec4 previous=Prev*vec4(p+Delta,1.);
+    if(previous.w>0.){
+       vec2 velocity=(previous.xy/previous.w*.5+.5-uv)/pixel-JitterDelta;
+       float speed=length(velocity);
+       vec2 trail=velocity*(Blur*min(1.,24./max(speed,.001)))*pixel;
+       if(speed*Blur>1.){
+          vec3 sum=base;float total=1.;
+          for(int i=1;i<=6;i++){
+             vec2 at=clamp(uv+trail*(float(i)/6.),pixel*.5,1.-pixel*.5);
+             float depth=length(point(at)-Eye);
+             float weight=1.-smoothstep(.02,.10,abs(depth-dist)/max(dist,1.));
+             sum+=weight*texture(Scene,at).rgb;total+=weight;
+          }
+          base=sum/total;
+       }
+    }
+ }
  float focus=Dof!=0?clamp(length(point(vec2(.5))-Eye),3.,90.):0.;
  float radius=Dof!=0?min(4.,abs(dist-focus)/max(dist,.15)*2.6):0.;
  vec3 blur=vec3(0),bloom=vec3(0);float weights=0.;

@@ -13,6 +13,7 @@ pub enum Pass {
     Scene,
     NearShadow,
     FarShadow,
+    Occluder,
 }
 #[repr(C)]
 struct Descriptor {
@@ -26,7 +27,7 @@ pub struct Batch {
     indexed_quads: usize,
     staging: Buffer,
     pub ready: Texture,
-    descriptions: Buffer,
+    pub(super) descriptions: Buffer,
     commands: Buffer,
     locations: HashMap<u64, (usize, usize)>,
     free: Vec<(usize, usize)>,
@@ -230,6 +231,11 @@ impl Batch {
         range: f32,
     ) {
         let origin = eye.floor();
+        let count = if matches!(pass, Pass::Occluder) {
+            self.count.min(80)
+        } else {
+            self.count
+        };
         if self.count == 0 {
             shader.use_program();
             shader.mat(c"VP", m);
@@ -240,18 +246,18 @@ impl Batch {
         cull.mat(c"VP", m);
         cull.v3(c"Origin", origin);
         cull.v3(c"Eye", eye);
-        cull.i(c"Count", self.count);
+        cull.i(c"Count", count);
         cull.i(c"Shadow", pass as i32);
         cull.f(c"Range", range);
         self.descriptions.bind(1);
         self.commands.bind(2);
-        gl::DispatchCompute((self.count as u32).div_ceil(64), 1, 1);
+        gl::DispatchCompute((count as u32).div_ceil(64), 1, 1);
         gl::MemoryBarrier(gl::COMMAND_BARRIER_BIT | gl::BUFFER_UPDATE_BARRIER_BIT);
         shader.use_program();
         shader.mat(c"VP", m);
         shader.v3(c"Origin", origin);
         self.vertices.bind(0);
         gl::BindBuffer(gl::DRAW_INDIRECT_BUFFER, self.commands.0);
-        gl::MultiDrawElementsIndirect(gl::TRIANGLES, gl::UNSIGNED_INT, ptr::null(), self.count, 0);
+        gl::MultiDrawElementsIndirect(gl::TRIANGLES, gl::UNSIGNED_INT, ptr::null(), count, 0);
     }
 }

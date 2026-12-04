@@ -1,7 +1,7 @@
 #version 430 core
 layout(std430,binding=0) readonly buffer Vertices {uint packedWords[];};
 uniform vec3 Eye; uniform mat4 VP; uniform vec3 Origin;
-out vec2 groundNormalXZ;
+out vec2 groundNormalXZ; out vec4 waterProfile;
 out vec3 local; out vec2 uv; out vec4 tint;
 flat out uint edges; flat out int rotation;flat out int tile; flat out int face;
 void main(){
@@ -11,6 +11,11 @@ void main(){
     local=world-Origin;
     uv=vec2(tex&65535u,tex>>16)/16.;
     tile=int((word>>16)&255u);face=int((word>>24)&15u);rotation=int((word>>28)&3u);edges=packedWords[v+5];
+    waterProfile=vec4(3.,0.,0.,0.);
+    if((tile==9 || tile==12) && face>=1 && face<=6){
+        if(edges!=0u)waterProfile=vec4(float(edges&255u)/8.,(vec2((edges>>8)&255u,(edges>>16)&255u)-128.)/126.,float(edges>>24)/255.);
+        edges=0u;
+    }
     groundNormalXZ=vec2(edges & 65535u, edges >> 16u)/32767.5-1.;
     if(face==7 || face==13)edges=0u;
     if(face==8)local.y=(float(word&65535u)-32768.)/1024.;

@@ -6,7 +6,23 @@ use super::{
 use crate::{blocks::Block, textures, world::World};
 use macroquad::prelude::*;
 use std::collections::{HashMap, HashSet};
-type Key = (i32, i32, i32);
+type Tile = (i32, i32, i32);
+type Key = (i32, i32, i32, u8);
+
+fn coarse_edges((x, z, span): Tile, cover: &HashSet<Tile>) -> u8 {
+    let parent = span * 2;
+    [(x, z - 1), (x + span, z), (x, z + span), (x - 1, z)]
+        .into_iter()
+        .enumerate()
+        .fold(0, |mask, (edge, (px, pz))| {
+            mask | ((cover.contains(&(
+                px.div_euclid(parent) * parent,
+                pz.div_euclid(parent) * parent,
+                parent,
+            )) as u8)
+                << edge)
+        })
+}
 #[derive(Default)]
 pub struct Clipmap {
     pub(super) tiles: HashMap<Key, ChunkMesh>,
@@ -29,8 +45,8 @@ impl PatchWorker {
         let (output, results) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for key in requests {
-                let (x, z, s) = key;
-                if output.send((key, patch(&sample, x, z, s))).is_err() {
+                let (x, z, s, edges) = key;
+                if output.send((key, patch(&sample, x, z, s, edges))).is_err() {
                     break;
                 }
             }
@@ -42,7 +58,7 @@ impl PatchWorker {
         }
     }
 }
-fn patches(out: &mut HashSet<Key>, p: IVec2, span: i32, eye: IVec2, range: i32, size: i32) {
+fn patches(out: &mut HashSet<Tile>, p: IVec2, span: i32, eye: IVec2, range: i32, size: i32) {
     if p.min_element() >= size || p.x >= size || p.y >= size || p.x + span <= 0 || p.y + span <= 0 {
         return;
     }
@@ -92,13 +108,17 @@ impl Clipmap {
                     }
                 }
             }
+            let wanted: HashSet<Key> = wanted
+                .iter()
+                .map(|&tile| (tile.0, tile.1, tile.2, coarse_edges(tile, &wanted)))
+                .collect();
             self.staged.retain(|k, _| wanted.contains(k));
             self.wanted = wanted.clone();
             self.queue = wanted
                 .into_iter()
                 .filter(|k| !self.tiles.contains_key(k) && !self.staged.contains_key(k))
                 .collect();
-            self.queue.sort_by_key(|&(x, z, s)| {
+            self.queue.sort_by_key(|&(x, z, s, _)| {
                 std::cmp::Reverse((ivec2(x + s / 2, z + s / 2) - center).length_squared())
             });
             self.revision = serial();
@@ -138,7 +158,48 @@ impl Clipmap {
         }
     }
 }
-fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
+fn wet(tile: u8) -> bool {
+    matches!(tile, 9 | 12)
+}
+
+// Split a shoreline triangle at its two wet/dry crossings. Height stays on
+// the shared edge, including where the neighbouring patch has fewer vertices.
+fn shoreline_triangle(
+    world: &World,
+    points: [Vec3; 3],
+    tiles: [u8; 3],
+    quad: &mut impl FnMut([Vec3; 4], u8, u8),
+    face: u8,
+) {
+    let wet_count = tiles.iter().filter(|&&t| wet(t)).count();
+    if wet_count == 0 || wet_count == 3 {
+        quad([points[0], points[1], points[2], points[2]], tiles[0], face);
+        return;
+    }
+    let unique = tiles
+        .iter()
+        .position(|&t| wet(t) == (wet_count == 1))
+        .unwrap();
+    let [a, b, c] = [unique, (unique + 1) % 3, (unique + 2) % 3];
+    let cut = |other: usize| {
+        let (mut lo, mut hi) = (0., 1.);
+        for _ in 0..5 {
+            let t = (lo + hi) * 0.5;
+            let p = points[a].lerp(points[other], t);
+            if world.overview(p.xz().round().as_ivec2()).1.liquid() == wet(tiles[a]) {
+                lo = t
+            } else {
+                hi = t
+            }
+        }
+        points[a].lerp(points[other], (lo + hi) * 0.5)
+    };
+    let (ab, ac) = (cut(b), cut(c));
+    quad([points[a], ab, ac, ac], tiles[a], face);
+    quad([ab, points[b], points[c], ac], tiles[b], face);
+}
+
+fn patch(world: &World, x: i32, z: i32, span: i32, edges: u8) -> ChunkMesh {
     let divisions = 16;
     let row = divisions + 1;
     let step = span / divisions;
@@ -149,7 +210,7 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
             Vec3::from_array(colors[tile].map(f32::from)) * textures::climate_tint(tile, humidity);
         color.extend(if block == Block::Grass { 255. } else { 0. })
     };
-    let samples: Vec<_> = (0..row * row)
+    let mut samples: Vec<_> = (0..row * row)
         .map(|i| {
             let p = ivec2(x + i % row * step, z + i / row * step);
             let (h, b) = world.overview(p);
@@ -157,7 +218,9 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
             let mut color = ground_color(b, humidity);
             // A coarse vertex represents an area. A single ore or grass block at
             // its centre should not colour a whole mountainside.
-            if step >= 8 {
+            let border =
+                i % row == 0 || i % row == divisions || i / row == 0 || i / row == divisions;
+            if step >= 8 && !border {
                 let offset = step / 4;
                 for dir in [ivec2(-1, -1), ivec2(1, -1), ivec2(1, 1), ivec2(-1, 1)] {
                     let q = p + dir * offset;
@@ -186,9 +249,22 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
             h as f32 + if b.liquid() { 0.88 } else { 1. }
         }
     };
-    let normals: Vec<_> = (0..row * row)
+    let mut normals: Vec<_> = (0..row * row)
         .map(|k| {
             let (i, j) = (k % row, k / row);
+            if i == 0 || i == divisions || j == 0 || j == divisions {
+                let p = ivec2(x + i * step, z + j * step);
+                let h = |d| {
+                    let (y, b) = world.overview(p + d);
+                    y as f32 + if b.liquid() { 0.88 } else { 1. }
+                };
+                return vec3(
+                    h(-IVec2::X * 2) - h(IVec2::X * 2),
+                    4.,
+                    h(-IVec2::Y * 2) - h(IVec2::Y * 2),
+                )
+                .normalize();
+            }
             vec3(
                 height(i - 1, j) - height(i + 1, j),
                 2. * step as f32,
@@ -197,13 +273,40 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
             .normalize()
         })
         .collect();
+    // Odd vertices on a fine edge lie on the adjoining coarse segment. Ease
+    // two interior rows toward it. Both patches read the same world-space endpoints.
+    for edge in 0..4 {
+        if edges & (1 << edge) == 0 {
+            continue;
+        }
+        for band in 0..3 {
+            let weight = [1., 0.68, 0.23][band as usize];
+            for along in (1..divisions).step_by(2) {
+                let index = |along: i32| match edge {
+                    0 => (band * row + along) as usize,
+                    1 => (along * row + divisions - band) as usize,
+                    2 => ((divisions - band) * row + along) as usize,
+                    _ => (along * row + band) as usize,
+                };
+                let (k, l, r) = (index(along), index(along - 1), index(along + 1));
+                let y = (samples[l].0.y + samples[r].0.y) * 0.5;
+                samples[k].0.y += (y - samples[k].0.y) * weight;
+                samples[k].3 = samples[k]
+                    .3
+                    .lerp((samples[l].3 + samples[r].3) * 0.5, weight);
+                normals[k] = normals[k].lerp((normals[l] + normals[r]) * 0.5, weight);
+            }
+        }
+    }
     let mut packed = Vec::new();
     let mut stitches = Vec::new();
-    let mut fallback = Mesh {
+    let mut fallback_batches = Vec::new();
+    let fallback_mesh = || Mesh {
         vertices: vec![],
         indices: vec![],
         texture: None,
     };
+    let mut fallback = fallback_mesh();
     let mut quad = |points: [Vec3; 4], tile: u8, face: u8| {
         let n = (points[3] - points[0])
             .cross(points[1] - points[0])
@@ -214,6 +317,9 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
         } else {
             Vec2::splat(step as f32)
         };
+        if fallback.vertices.len() >= 64000 {
+            fallback_batches.push(std::mem::replace(&mut fallback, fallback_mesh()));
+        }
         let base = fallback.vertices.len() as u16;
         for (p, uv) in points
             .into_iter()
@@ -222,14 +328,20 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
             let i = ((p.x as i32 - x) / step).clamp(0, divisions);
             let j = ((p.z as i32 - z) / step).clamp(0, divisions);
             let (_, surface, humidity, filtered) = samples[(j * row + i) as usize];
-            let material = if face == 13 { surface } else { tile };
+            let material = if matches!(face, 7 | 13) {
+                surface
+            } else {
+                tile
+            };
             let climate = textures::climate_tint(material as usize, humidity);
-            let color = if face == 13 {
+            let color = if matches!(face, 7 | 13) && wet(surface) && !wet(tile) {
+                Vec3::from_array(colors[tile as usize].map(f32::from)) * climate
+            } else if matches!(face, 7 | 13) {
                 filtered.truncate()
             } else {
                 Vec3::from_array(colors[material as usize].map(f32::from)) * climate
             };
-            let tint = if face == 13 {
+            let tint = if matches!(face, 7 | 13) {
                 let [r, g, b] = color.to_array().map(|v| v as u8);
                 // Interpolate the turf coverage along with the material colour.
                 [r, g, b, filtered.w.round() as u8]
@@ -269,11 +381,65 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
         for i in 0..divisions {
             let k = j * row + i;
             let points = [k, k + 1, k + row + 1, k + row].map(|v| samples[v as usize].0);
-            quad(
-                points,
-                samples[k as usize].1,
-                if span >= 128 { 13 } else { 7 },
-            );
+            let indices = [k, k + 1, k + row + 1, k + row];
+            let tiles = indices.map(|v| samples[v as usize].1);
+            let face = if span >= 128 { 13 } else { 7 };
+            let corner = points[0].xz().as_ivec2();
+            let middle = corner + IVec2::splat(step / 2);
+            let hint = if step >= 8 && tiles.iter().all(|&t| !wet(t)) {
+                world.inland_water_hint(middle, step / 2)
+            } else {
+                None
+            };
+            let mixed = tiles.iter().any(|&t| wet(t) != wet(tiles[0]));
+            if step >= 2 && (mixed || hint.is_some()) {
+                let anchor = hint
+                    .unwrap_or(middle)
+                    .clamp(corner + IVec2::ONE, corner + IVec2::splat(step - 1));
+                let (level, block) = world.overview(anchor);
+                let center = vec3(
+                    anchor.x as f32,
+                    level as f32 + if block.liquid() { 0.88 } else { 1. },
+                    anchor.y as f32,
+                );
+                if mixed || block.liquid() {
+                    for side in 0..4 {
+                        let end = (side + 1) % 4;
+                        let segments = step.div_euclid(6).clamp(1, 8);
+                        let mut prev = points[side];
+                        let mut material = tiles[side];
+                        for n in 1..=segments {
+                            let next = points[side].lerp(points[end], n as f32 / segments as f32);
+                            let next_tile = if n == segments {
+                                tiles[end]
+                            } else {
+                                world.overview(next.xz().round().as_ivec2()).1.tile(1) as u8
+                            };
+                            // Collapse homogeneous runs along the perimeter. Keep a
+                            // midpoint where the opposite material bends through the fan.
+                            if n < segments
+                                && next_tile == material
+                                && (wet(material) == block.liquid() || n % 3 != 0)
+                            {
+                                continue;
+                            }
+                            shoreline_triangle(
+                                world,
+                                [center, prev, next],
+                                [block.tile(1) as u8, material, next_tile],
+                                &mut quad,
+                                face,
+                            );
+                            prev = next;
+                            material = next_tile;
+                        }
+                    }
+                } else {
+                    quad(points, tiles[0], face);
+                }
+            } else {
+                quad(points, tiles[0], face);
+            }
             // Skirts hide T-junctions between grids of different resolution.
             for (edge, boundary) in [
                 (0, j == 0),
@@ -437,6 +603,9 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
     }
     let low = samples.iter().map(|s| s.0.y).fold(f32::MAX, f32::min) - 2. * step as f32;
     let high = samples.iter().map(|s| s.0.y).fold(f32::MIN, f32::max) + 21.;
+    if !fallback.vertices.is_empty() {
+        fallback_batches.push(fallback);
+    }
     let outer = packed.len();
     packed.extend(stitches);
     ChunkMesh {
@@ -448,7 +617,7 @@ fn patch(world: &World, x: i32, z: i32, span: i32) -> ChunkMesh {
         bounds: [x as f32, z as f32, span as f32, -640.],
         low,
         high,
-        batches: vec![fallback],
+        batches: fallback_batches,
     }
 }
 
@@ -458,10 +627,45 @@ mod tests {
     use crate::world::Landscape;
 
     #[test]
+    fn fine_edge_matches_coarse_height_colour_and_normal() {
+        let world = World::new(Landscape::Mainland, 41729, Default::default());
+        let p = world.start_column() / 256 * 256;
+        let coarse = patch(&world, p.x, p.y, 256, 0);
+        let fine = patch(&world, p.x - 128, p.y, 128, 2);
+        let edge = |mesh: &ChunkMesh, z: i32| {
+            mesh.packed
+                .iter()
+                .find(|v| {
+                    v.0[2] >> 24 == 13 && v.0[0] == (p.x * 128) as u32 && v.0[1] == (z * 128) as u32
+                })
+                .unwrap()
+                .0
+        };
+        for i in 0..8 {
+            let z = p.y + i * 16;
+            let a = edge(&coarse, z);
+            let b = edge(&coarse, z + 16);
+            let f = edge(&fine, z + 8);
+            let height = |v: [u32; 6]| (v[2] & 65535) as i32;
+            assert!((height(f) * 2 - height(a) - height(b)).abs() <= 2);
+            for shift in [0, 16] {
+                let normal = |v: [u32; 6]| ((v[5] >> shift) & 65535u32) as i32;
+                assert!((normal(f) * 2 - normal(a) - normal(b)).abs() <= 2);
+            }
+            if [a, b, f].iter().all(|v| !wet((v[2] >> 16) as u8)) {
+                for shift in [0, 8, 16] {
+                    let color = |v: [u32; 6]| ((v[4] >> shift) & 255u32) as i32;
+                    assert!((color(f) * 2 - color(a) - color(b)).abs() <= 3);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn coarse_crowns_have_trunks_reaching_the_terrain() {
         let world = World::new(Landscape::Mainland, 41729, Default::default());
         let origin = world.start_column() / 128 * 128;
-        let patch = patch(&world, origin.x, origin.y, 128);
+        let patch = patch(&world, origin.x, origin.y, 128, 0);
         let mut trunks = 0;
         for q in patch.packed.as_chunks::<4>().0 {
             let word = q[0].0[2];

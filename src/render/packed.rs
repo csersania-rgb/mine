@@ -46,7 +46,7 @@ pub fn terrain(meshes: &[Mesh]) -> Vec<Vertex> {
         let edges = q[0].normal.z.to_bits();
         if edges == 0
             && axis != 0
-            && !matches!(tile, 9 | 12)
+            && !matches!(tile, 7 | 9 | 12 | 55)
             && q.iter().all(|v| v.color == q[0].color)
         {
             let u = (q[1].position - q[0].position).round();
@@ -71,7 +71,7 @@ pub fn terrain(meshes: &[Mesh]) -> Vec<Vertex> {
                     q[i].uv * 8. - atlas,
                     q[i].color,
                 );
-                v.0[5] = edges;
+                v.0[5] = q[i].normal.z.to_bits();
                 v
             });
             output.extend(verts);

@@ -64,6 +64,56 @@ fn course(seed: u32, z: f32) -> f32 {
         + 174.0 * (noise(seed ^ 53, z / 205.0, 1.0) - 0.5)
         + 31.0 * (noise(seed ^ 917, z / 54.0, 1.0) - 0.5)
 }
+const CHANNEL_SPACING: f32 = 3550.;
+
+struct Channel {
+    basis: Mat2,
+    q: Vec2,
+    key: u32,
+    index: i32,
+}
+impl Channel {
+    fn at(seed: u32, p: IVec2, landscape: Landscape) -> Self {
+        let river = hash(seed, START_REGION.x, START_REGION.y);
+        let basis = basin_basis(river);
+        let q = basis.transpose() * ((p - START_REGION * BASIN).as_vec2() - BASIN_CENTER)
+            + BASIN_CENTER;
+        let index = ((q.x - 1024.) / CHANNEL_SPACING).round() as i32;
+        let key = if landscape.revised_biomes() && index != 0 {
+            hash(river, index, 634)
+        } else {
+            river
+        };
+        Self {
+            basis,
+            q,
+            key,
+            index,
+        }
+    }
+    fn bend(&self) -> f32 {
+        course(self.key, self.q.y) + 200. * (self.q.y / 3100.).sin()
+            - 200. * (1770_f32 / 3100.).sin()
+    }
+}
+// Candidate inside a coarse LOD cell. Verify it against the actual terrain before drawing water.
+pub(super) fn inland_water_hint(
+    seed: u32,
+    p: IVec2,
+    r: i32,
+    landscape: Landscape,
+) -> Option<IVec2> {
+    if let Some(lake) = lakes::nearby(seed, p, r, landscape) {
+        return Some(lake);
+    }
+    if !landscape.revised_biomes() && landscape != Landscape::MainlandV4 {
+        return None;
+    }
+    let c = Channel::at(seed, p, landscape);
+    let offset = c.bend() + CHANNEL_SPACING * c.index as f32 - c.q.x;
+    (offset.abs() < r as f32 * 1.6 + 12.)
+        .then(|| p + (c.basis * vec2(offset, 0.)).round().as_ivec2())
+}
 pub fn start(seed: u32) -> IVec2 {
     let river = hash(seed, START_REGION.x, START_REGION.y);
     let bank = ivec2(course(river, 1770.).round() as i32 - 13, 1770);
@@ -80,6 +130,7 @@ pub struct Column {
     pub humidity: f32,
     pub tree_density: u32,
     pub conifer_share: u8,
+    running_water: bool,
     grass_density: u32,
     landscape: Landscape,
     water: Block,
@@ -104,19 +155,10 @@ impl Column {
         let geo = Geology::at(seed, x, z);
         let (coast, ground, bank, waterline, valley) = if mainland {
             // One continuous drainage frame across chunk and former basin borders.
-            let river = hash(seed, START_REGION.x, START_REGION.y);
-            let q = start_basis(seed).transpose()
-                * ((ivec2(x, z) - START_REGION * BASIN).as_vec2() - BASIN_CENTER)
-                + BASIN_CENTER;
-            let spacing = 3550.;
-            let channel = ((q.x - 1024.) / spacing).round() as i32;
-            let channel_seed = if revised && channel != 0 {
-                hash(river, channel, 634)
-            } else {
-                river
-            };
-            let bend = course(channel_seed, q.y) + 200. * (q.y / 3100.).sin()
-                - 200. * (1770_f32 / 3100.).sin();
+            let channel = Channel::at(seed, ivec2(x, z), landscape);
+            let q = channel.q;
+            let bend = channel.bend();
+            let spacing = CHANNEL_SPACING;
             let lateral = (q.x - bend + spacing * 0.5).rem_euclid(spacing) - spacing * 0.5;
             let width = if revised {
                 5.5 + 6. * n(391, 360.)
@@ -299,6 +341,7 @@ impl Column {
             }
         };
         Self {
+            running_water: water == Block::FreshWater,
             bed,
             level,
             biome,
@@ -310,6 +353,46 @@ impl Column {
             water,
             landscape,
             geo,
+        }
+    }
+    pub fn flow(&self, seed: u32, p: IVec2) -> Vec2 {
+        if !self.running_water {
+            return Vec2::ZERO;
+        }
+        let (x, z) = (p.x, p.y);
+        if self.landscape != Landscape::Continent {
+            let c = Channel::at(seed, p, self.landscape);
+            let (q, basis, key) = (c.q, c.basis, c.key);
+            let tangent = vec2(
+                course(key, q.y + 1.) - course(key, q.y - 1.) + 400. / 3100. * (q.y / 3100.).cos(),
+                2.,
+            );
+            // The stage follows the coastal gradient. Choose the downhill tangent.
+            let direction = basis * tangent.normalize();
+            let stage_at = |offset: Vec2| {
+                let r = q + offset;
+                let w = p.as_vec2() + basis * offset;
+                750. * (r.y / 8300.).cos()
+                    + 380. * (r.x / 5400.).sin()
+                    + (noise(seed ^ 280, w.x / 2300., w.y / 2300.) - 0.5) * 890.
+                    + (noise(seed ^ 48, w.x / 335., w.y / 335.) - 0.5) * 106.
+            };
+            let delta = tangent.normalize() * 8.;
+            if stage_at(delta) > stage_at(-delta) {
+                -direction
+            } else {
+                direction
+            }
+        } else {
+            let region = hash(seed, x.div_euclid(BASIN), z.div_euclid(BASIN));
+            let within = ivec2(x.rem_euclid(BASIN), z.rem_euclid(BASIN)).as_vec2();
+            let local = basin_basis(region).transpose() * (within - BASIN_CENTER) + BASIN_CENTER;
+            basin_basis(region)
+                * vec2(
+                    course(region, local.y + 1.) - course(region, local.y - 1.),
+                    2.,
+                )
+                .normalize()
         }
     }
     fn block(self, seed: u32, p: IVec3) -> Block {

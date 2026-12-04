@@ -48,6 +48,7 @@ pub struct Menu {
     pub dragging_distance: bool,
     pub dragging_lod: bool,
     pub dragging_cap: bool,
+    dragging_blur: bool,
     pub command: String,
 }
 
@@ -66,6 +67,7 @@ impl Menu {
         self.dragging_distance = false;
         self.dragging_lod = false;
         self.dragging_cap = false;
+        self.dragging_blur = false;
     }
 }
 
@@ -484,7 +486,7 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
             ) {
                 s.detailed_leaves = !s.detailed_leaves;
             }
-            graphics_effects(ui, x + 418., y, s);
+            graphics_effects(ui, x + 418., y, s, &mut menu.dragging_blur);
         }
         SettingsTab::Sound => {
             ui.text("Громкость эффектов", x, y + 158., 20., CREAM);
@@ -574,7 +576,7 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
     result
 }
 
-fn graphics_effects(ui: &Ui, x: f32, y: f32, s: &mut Settings) {
+fn graphics_effects(ui: &Ui, x: f32, y: f32, s: &mut Settings, dragging: &mut bool) {
     use crate::settings::{Aa, Upscale};
     if !crate::render::gpu::active() {
         ui.text(
@@ -587,10 +589,21 @@ fn graphics_effects(ui: &Ui, x: f32, y: f32, s: &mut Settings) {
         return;
     }
 
+    ui.text("Размытие в движении", x, y + 459., 16., CREAM);
+    ui.right(
+        &format!("{} %", s.motion_blur),
+        x + 382.,
+        y + 459.,
+        16.,
+        GOLD,
+    );
+    ui.slider(x, y + 474., 382., &mut s.motion_blur, (0, 100), dragging);
     let dlss_available = crate::render::gpu::dlss_available();
     ui.text("Сглаживание", x, y + 150., 17., CREAM);
-    if s.upscale == Upscale::Dlss && dlss_available {
-        ui.text("Сглаживание DLSS", x, y + 184., 16., GOLD);
+    if (s.upscale == Upscale::Dlss && dlss_available)
+        || matches!(s.upscale, Upscale::Fsr2 | Upscale::Fsr3)
+    {
+        ui.text("Встроено в масштабирование", x, y + 184., 16., GOLD);
     } else {
         for (i, (mode, label)) in [
             (Aa::Off, "Выкл"),
@@ -611,15 +624,20 @@ fn graphics_effects(ui: &Ui, x: f32, y: f32, s: &mut Settings) {
     for (i, (mode, label)) in [
         (Upscale::Native, "100 %"),
         (Upscale::Fsr, "FSR 1"),
+        (Upscale::Fsr2, "FSR 2"),
+        (Upscale::Fsr3, "FSR 3"),
         (Upscale::Dlss, "DLSS"),
     ]
     .into_iter()
     .enumerate()
     {
-        let left = x + i as f32 * 129.;
-        if mode == Upscale::Dlss && !dlss_available {
-            ui.center("DLSS · RTX", left + 62., y + 260., 15., MUTED);
-        } else if ui.small(left, y + 238., 124., label, s.upscale == mode) {
+        let left = x + i as f32 * 77.;
+        if matches!(mode, Upscale::Fsr2 | Upscale::Fsr3) && !crate::render::gpu::fsr_available(mode)
+        {
+            ui.center(label, left + 36., y + 260., 15., MUTED);
+        } else if mode == Upscale::Dlss && !dlss_available {
+            ui.center("DLSS", left + 36., y + 260., 15., MUTED);
+        } else if ui.small(left, y + 238., 72., label, s.upscale == mode) {
             s.upscale = mode;
         }
     }

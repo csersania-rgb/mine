@@ -236,8 +236,8 @@ impl Renderer {
         if let Some(a) = avatar {
             draw_mesh(&a.items);
             draw_mesh(&a.legs);
-            draw_mesh(&a.body);
             if a.show_head {
+                draw_mesh(&a.body);
                 draw_mesh(&a.head);
             }
         }

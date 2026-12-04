@@ -9,42 +9,43 @@ uniform mat4 VP;
 uniform vec3 Origin,Eye;
 uniform int Count,Shadow;
 uniform float Range,Near;uniform float TreeRange; uniform int ReadyAll; uniform float TerrainRange;
-bool hits(vec3 point,vec3 lo,vec3 hi){
-    vec3 dir=point-Eye;
-    vec3 inv=1./mix(dir,vec3(1e-7),lessThan(abs(dir),vec3(1e-7)));
-    vec3 a=(lo-Eye)*inv,b=(hi-Eye)*inv;
-    vec3 n=min(a,b),f=max(a,b);
-    float t=max(max(n.x,n.y),n.z);
-    return t>0. && t<0.999 && t<min(min(f.x,f.y),f.z);
-}
+layout(binding=13) uniform sampler2D HiZ;
 void main(){
     int id=int(gl_GlobalInvocationID.x); if(id>=Count)return;
     Chunk c=chunks[id];vec3 low=vec3(c.bounds.x,c.vertical.x,c.bounds.y);
     vec3 high=low+vec3(c.bounds.z,c.vertical.y-c.vertical.x,c.bounds.z);
-    vec3 pts[8]; int outside=63;
+    if(c.bounds.w>=-512.){low.xz-=.85;high.xz+=.85;}
+    vec2 loUV=vec2(1),hiUV=vec2(0);float closest=1.;bool projectable=true;int outside=63;
     for(int i=0;i<8;i++){
-        pts[i]=mix(low,high,vec3(i&1,(i>>1)&1,i>>2));
-        vec4 p=VP*vec4(pts[i]-Origin,1);
+        vec3 corner=mix(low,high,vec3(i&1,(i>>1)&1,i>>2));
+        vec4 p=VP*vec4(corner-Origin,1);
         int bits=(p.x < -p.w ? 1:0)|(p.x>p.w?2:0)|(p.y < -p.w?4:0)|(p.y>p.w?8:0)|(p.z < -p.w?16:0)|(p.z>p.w?32:0);
         outside &= bits;
+        if(Shadow==0){
+            if(p.w<=0. || p.z<=-p.w)projectable=false;
+            else{
+                vec3 screen=p.xyz/p.w*.5+.5;
+                loUV=min(loUV,screen.xy);hiUV=max(hiUV,screen.xy);
+                closest=min(closest,screen.z);
+            }
+        }
     }
     bool visible=outside==0 && length(clamp(Eye.xz,low.xz,high.xz)-Eye.xz)<Range;
     // Discard fully covered clipmap patches before issuing their draw commands.
     float farthest=length(max(abs(low.xz-Eye.xz),abs(high.xz-Eye.xz)));
     if(ReadyAll!=0 && c.bounds.w < -512. && farthest < min(Near,TreeRange)-18.) visible=false;
     if(c.bounds.w >= -512. && TerrainRange>Near && distance((low.xz+high.xz)*.5,Eye.xz)>Near) visible=false;
+    if(Shadow==3 && c.bounds.w< -512.)visible=false;
     bool inView=visible;
-    if(visible && Shadow==0){
-        vec3 mid=(low+high)*0.5;
-        for(int j=0;j<min(Count,64);j++){
-            vec4 b=chunks[j].bounds;
-            if(j==id || b.w<=-512.)continue;
-            vec3 lo=vec3(b.x,-512.,b.y)+0.02,hi=vec3(b.x+b.z,b.w,b.y+b.z)-0.02;
-            if(!hits(mid,lo,hi))continue;
-            bool covered=true;
-            for(int k=0;k<8;k++){if(!hits(pts[k],lo,hi)){covered=false;break;}}
-            if(covered){visible=false;break;}
-        }
+    if(visible && Shadow==0 && projectable){
+        vec2 size=textureSize(HiZ,0);
+        vec2 lo=clamp(floor(loUV*size)-2.,vec2(0),size-1.);
+        vec2 hi=clamp(ceil(hiUV*size)+2.,vec2(0),size-1.);
+        int lod=clamp(int(ceil(log2(max(max(hi.x-lo.x,hi.y-lo.y),1.)))),0,textureQueryLevels(HiZ)-1);
+        ivec2 a=ivec2(lo)>>lod,b=ivec2(hi)>>lod;
+        float z=max(max(texelFetch(HiZ,a,lod).r,texelFetch(HiZ,b,lod).r),
+                    max(texelFetch(HiZ,ivec2(a.x,b.y),lod).r,texelFetch(HiZ,ivec2(b.x,a.y),lod).r));
+        visible=closest<=z+.000003;
     }
     float nearDist=length(clamp(Eye.xz,low.xz,high.xz)-Eye.xz);
     uint vertexCount=(nearDist>48. || Shadow==2)?c.draw.w:c.draw.x;
@@ -53,6 +54,7 @@ void main(){
         vertexCount=boundary && Shadow==0?c.draw.x:c.draw.w;
     }
     if(c.vertical.w>.5 && distance((low.xz+high.xz)*.5,Eye.xz)>TreeRange)vertexCount=uint(c.vertical.z);
+    if(Shadow==3)vertexCount=min(vertexCount,uint(c.vertical.z));
     if(Shadow==0){
         if(visible){atomicAdd(visibleCount,1);atomicAdd(triangleCount,vertexCount/3u);}
         else if(inView)atomicAdd(occludedCount,1);else atomicAdd(frustumCount,1);

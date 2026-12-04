@@ -33,7 +33,7 @@ struct Bridge {
     ~Bridge(){release();if(params)NVSDK_NGX_D3D11_DestroyParameters(params);
         if(initialized)NVSDK_NGX_D3D11_Shutdown1(device.Get());if(interop)close(interop);}
 };
-extern "C" Bridge* mine_ngx_open(){
+extern "C" __declspec(dllexport) Bridge* mine_ngx_open(){
     auto b=std::make_unique<Bridge>();
     if(!b->open||!b->reg||!b->lock||!b->unlock||!b->unreg||!b->close)return nullptr;
     ComPtr<IDXGIFactory1> factory;
@@ -44,13 +44,13 @@ extern "C" Bridge* mine_ngx_open(){
         b->interop=b->open(b->device.Get());if(b->interop)break;b->device.Reset();b->context.Reset();}
     if(!b->interop)return nullptr;
     wchar_t temp[MAX_PATH]{};if(!GetTempPathW(MAX_PATH,temp))return nullptr;
-    if(NVSDK_NGX_FAILED(NVSDK_NGX_D3D11_Init_with_ProjectID("e90d1227-d08b-49ab-92ae-d239a99cf6e4",NVSDK_NGX_ENGINE_TYPE_CUSTOM,"0.12.45",temp,b->device.Get())))return nullptr;
+    if(NVSDK_NGX_FAILED(NVSDK_NGX_D3D11_Init_with_ProjectID("e90d1227-d08b-49ab-92ae-d239a99cf6e4",NVSDK_NGX_ENGINE_TYPE_CUSTOM,"0.12.5",temp,b->device.Get())))return nullptr;
     b->initialized=true;int available=0;
     if(NVSDK_NGX_FAILED(NVSDK_NGX_D3D11_GetCapabilityParameters(&b->params)) ||
        NVSDK_NGX_FAILED(b->params->Get(NVSDK_NGX_Parameter_SuperSampling_Available,&available)) || !available)return nullptr;
     return b.release();
 }
-extern "C" bool mine_ngx_begin(Bridge* b,int w,int h,int ow,int oh,GLuint* names){
+extern "C" __declspec(dllexport) bool mine_ngx_begin(Bridge* b,int w,int h,int ow,int oh,GLuint* names){
     if(w!=b->w || h!=b->h || ow!=b->ow || oh!=b->oh){
         b->release();glGenTextures(4,b->names);
         DXGI_FORMAT formats[]={DXGI_FORMAT_R16G16B16A16_FLOAT,DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_R16G16_FLOAT,DXGI_FORMAT_R16G16B16A16_FLOAT};
@@ -69,12 +69,12 @@ extern "C" bool mine_ngx_begin(Bridge* b,int w,int h,int ow,int oh,GLuint* names
     }
     memcpy(names,b->names,sizeof b->names);return b->lock(b->interop,3,b->objects)!=FALSE;
 }
-extern "C" bool mine_ngx_run(Bridge* b,float x,float y,bool reset){
+extern "C" __declspec(dllexport) bool mine_ngx_run(Bridge* b,float x,float y,bool reset){
     if(!b->unlock(b->interop,3,b->objects))return false;
     NVSDK_NGX_D3D11_DLSS_Eval_Params p{};p.Feature.pInColor=b->textures[0].Get();p.pInDepth=b->textures[1].Get();p.pInMotionVectors=b->textures[2].Get();p.Feature.pInOutput=b->textures[3].Get();
     p.InRenderSubrectDimensions.Width=b->w;p.InRenderSubrectDimensions.Height=b->h;p.InJitterOffsetX=x;p.InJitterOffsetY=y;p.InReset=reset;p.InMVScaleX=p.InMVScaleY=1;
     if(NVSDK_NGX_FAILED(NGX_D3D11_EVALUATE_DLSS_EXT(b->context.Get(),b->feature,b->params,&p)))return false;
     b->context->Flush();return b->lock(b->interop,1,b->objects+3)!=FALSE;
 }
-extern "C" void mine_ngx_end(Bridge* b){b->unlock(b->interop,1,b->objects+3);}
-extern "C" void mine_ngx_close(Bridge* b){delete b;}
+extern "C" __declspec(dllexport) void mine_ngx_end(Bridge* b){b->unlock(b->interop,1,b->objects+3);}
+extern "C" __declspec(dllexport) void mine_ngx_close(Bridge* b){delete b;}

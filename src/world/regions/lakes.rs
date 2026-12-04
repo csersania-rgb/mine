@@ -110,18 +110,29 @@ fn shoreline(uv: Vec2, style: u32, shore_noise: f32) -> f32 {
 type Cache = Option<(u32, IVec2, Landscape, Option<Lake>)>;
 thread_local! { static LAST: Cell<Cache> = const { Cell::new(None) }; }
 
-pub(super) fn carve(seed: u32, p: IVec2, column: &mut Column) {
+fn lake_at(seed: u32, p: IVec2, landscape: Landscape) -> Option<Lake> {
     let cell = p.div_euclid(IVec2::splat(CELL));
-    let lake = LAST.with(|last| {
+    LAST.with(|last| {
         if let Some((s, c, version, lake)) = last.get() {
-            if s == seed && c == cell && version == column.landscape {
+            if s == seed && c == cell && version == landscape {
                 return lake;
             }
         }
-        let lake = Lake::in_cell(seed, cell, column.landscape);
-        last.set(Some((seed, cell, column.landscape, lake)));
+        let lake = Lake::in_cell(seed, cell, landscape);
+        last.set(Some((seed, cell, landscape, lake)));
         lake
-    });
+    })
+}
+pub(super) fn nearby(seed: u32, p: IVec2, r: i32, landscape: Landscape) -> Option<IVec2> {
+    if !matches!(landscape, Landscape::MainlandV6 | Landscape::Mainland) {
+        return None;
+    }
+    let lake = lake_at(seed, p, landscape)?;
+    ((lake.center - p).abs().max_element() < r + lake.radii.x.ceil() as i32 + 2)
+        .then_some(lake.center)
+}
+pub(super) fn carve(seed: u32, p: IVec2, column: &mut Column) {
+    let lake = lake_at(seed, p, column.landscape);
     let Some(lake) = lake else { return };
     let d = (p - lake.center).as_vec2();
     let uv = vec2(d.dot(lake.axis), d.dot(lake.axis.perp())) / lake.radii;
@@ -150,6 +161,7 @@ pub(super) fn carve(seed: u32, p: IVec2, column: &mut Column) {
     if radius < 1. && column.bed < lake.stage {
         column.level = lake.stage;
         column.water = Block::FreshWater;
+        column.running_water = false;
         column.surface = if irregularity > 0.63 {
             Block::Clay
         } else {

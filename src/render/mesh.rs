@@ -65,7 +65,7 @@ pub(super) struct ChunkMesh {
     pub low: f32,
     pub high: f32,
 }
-fn grass(batch: &mut Mesh, cell: IVec3, biome: Biome, style: u8) {
+fn grass(batch: &mut Mesh, cell: IVec3, biome: Biome, style: u8, undergrowth: bool) {
     let r = if style == 0 {
         hash(419, cell.x, cell.z)
     } else {
@@ -77,22 +77,28 @@ fn grass(batch: &mut Mesh, cell: IVec3, biome: Biome, style: u8) {
             0.,
             0.22 + ((r >> 16) % 56) as f32 / 100.,
         );
-    // Small fans of leaning blades keep a broken silhouette even when viewed from above.
     let uv = textures::uv(textures::GRASS_BLADES);
-    for j in 0..4 {
+    for j in 0..if undergrowth { 2 } else { 3 } {
         let h = hash(r, j, 7);
-        let angle = (h % 628) as f32 * 0.01;
+        let angle = (r % 628) as f32 * 0.01 + j as f32 * 2.09;
         let radial = vec3(angle.cos(), 0., angle.sin());
-        let side = radial.cross(Vec3::Y) * 0.055;
-        let base = center + radial * (0.05 + (h % 17) as f32 * 0.009);
-        let tip = base + radial * 0.16 + Vec3::Y * (0.25 + (h % 31) as f32 * 0.011);
+        let side = radial.cross(Vec3::Y) * (0.32 + (h % 20) as f32 * 0.007);
+        let base = center + radial * (0.18 + (h % 19) as f32 * 0.009);
+        let tip = base
+            + radial * 0.12
+            + Vec3::Y
+                * (if undergrowth { 0.16 } else { 0.36 }
+                    + (h % 31) as f32 * if undergrowth { 0.005 } else { 0.011 });
         let tint = if biome == Biome::Steppe {
             Color::new(1., 0.86, 0.63, 1.)
         } else {
             WHITE
         };
         let i = batch.vertices.len() as u16;
-        for (pos, uv) in [tip, tip, base + side, base - side].into_iter().zip(uv) {
+        for (pos, uv) in [tip - side, tip + side, base + side, base - side]
+            .into_iter()
+            .zip(uv)
+        {
             let mut v = Vertex::new2(pos, uv, tint);
             v.normal.y = 128.; // omit subpixel blades from the distant native draw
             batch.vertices.push(v);
@@ -101,15 +107,28 @@ fn grass(batch: &mut Mesh, cell: IVec3, biome: Biome, style: u8) {
     }
 }
 // Adjacent surface cells share each corner, including across chunk borders.
-fn water_corner(world: &World, cell: IVec3, corner: IVec3) -> f32 {
+fn water_corner(world: &World, corner: IVec3) -> (f32, u32) {
+    let mut depth = 0.;
+    let mut flow = Vec2::ZERO;
+    let mut foam = false;
     let mut sum = 0;
     let mut count = 0;
     for dx in [-1, 0] {
         for dz in [-1, 0] {
-            let column = cell + ivec3(corner.x + dx, 0, corner.z + dz);
+            let column = corner + ivec3(dx, 0, dz);
+            let bank = world.get(column);
+            foam |= bank.full_cube()
+                && !matches!(
+                    bank,
+                    Block::Sand | Block::Clay | Block::Silt | Block::Grass | Block::Dirt
+                );
             for dy in (-1..=1).rev() {
                 let p = column + IVec3::Y * dy;
                 if world.get(p).liquid() && !world.get(p + IVec3::Y).liquid() {
+                    let (d, velocity) = world.water_profile(p);
+                    depth += d;
+                    flow += velocity;
+                    foam |= dy < 0 && velocity.length_squared() > 0.1;
                     sum += dy;
                     count += 1;
                     break;
@@ -117,7 +136,14 @@ fn water_corner(world: &World, cell: IVec3, corner: IVec3) -> f32 {
             }
         }
     }
-    cell.y as f32 + 0.88 + sum as f32 / count.max(1) as f32
+    let n = count.max(1) as f32;
+    let packed = u32::from_le_bytes([
+        (8. * depth / n).min(255.) as u8,
+        (128. + 126. * flow.x / n) as u8,
+        (128. + 126. * flow.y / n) as u8,
+        if foam { 255 } else { 0 },
+    ]);
+    (corner.y as f32 + 0.88 + sum as f32 / n, packed)
 }
 fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) -> ChunkMesh {
     let empty = || Mesh {
@@ -127,6 +153,7 @@ fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) -> ChunkMes
     };
     let mut batch = empty();
     let mut meshes = Vec::new();
+    let mut water_vertices = HashMap::new();
     let mut low = f32::INFINITY;
     let mut high = f32::NEG_INFINITY;
     let generated_trees = world.generated_trees(ivec2(cx, cz));
@@ -147,13 +174,27 @@ fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) -> ChunkMes
                 cell,
                 world.biome(cell.xz()).unwrap_or(Biome::Meadow),
                 world.appearance(cell),
+                false,
             );
             continue;
+        }
+        if block == Block::Grass
+            && world.get(cell + IVec3::Y) == Block::Air
+            && hash(world.seed() ^ 640, cell.x, cell.z) % 100 < 68
+        {
+            grass(
+                &mut batch,
+                cell + IVec3::Y,
+                world.biome(cell.xz()).unwrap_or(Biome::Meadow),
+                0,
+                true,
+            );
         }
         let detail = world.detail_bounds(cell, block);
         let appearance = world.appearance(cell);
         let leaf = matches!(block, Block::Leaves | Block::OakLeaves);
         let climate = world.climate(cell.xz());
+        let water_surface = block.liquid() && !world.get(cell + IVec3::Y).liquid();
         for (face, (normal, corners, light)) in FACES.into_iter().enumerate() {
             let outside = cell + normal;
             let adjacent = world.get(outside);
@@ -241,11 +282,27 @@ fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) -> ChunkMes
                         occlusion(world, outside, normal, corner)
                     };
                 let mut position = (cell + corner).as_vec3();
+                if leaf && world.detailed_leaves {
+                    // Shared lattice corners keep adjacent boughs watertight. A crown's
+                    // surface now inclines and breaks up the cube outline in sunlight.
+                    let p = cell + corner;
+                    let bits = hash(world.seed() ^ ((p.y as u32).wrapping_mul(313)), p.x, p.z);
+                    let shift = |k: u32| (((bits >> k) & 255) as f32 / 255. - 0.5) * 0.55;
+                    position += vec3(shift(0), shift(8), shift(16));
+                }
                 if let Some((lo, hi)) = detail {
                     position = lo + (hi - lo) * corner.as_vec3();
                 }
-                if block.liquid() && corner.y == 1 && !world.get(cell + IVec3::Y).liquid() {
-                    position.y = water_corner(world, cell, corner);
+                let mut attributes = neighbours;
+                if water_surface {
+                    let key = cell + ivec3(corner.x, 0, corner.z);
+                    let (height, profile) = *water_vertices
+                        .entry(key)
+                        .or_insert_with(|| water_corner(world, key));
+                    attributes = profile;
+                    if corner.y == 1 {
+                        position.y = height;
+                    }
                 }
                 let tint = textures::climate_tint(tile, climate);
                 let mut vertex = Vertex::new2(
@@ -266,13 +323,42 @@ fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) -> ChunkMes
                 {
                     vertex.normal.y += 64.;
                 }
-                vertex.normal.z = f32::from_bits(neighbours);
+                vertex.normal.z = f32::from_bits(attributes);
                 vertex.normal.w = f32::from(block == Block::FreshWater);
                 batch.vertices.push(vertex);
             }
             batch
                 .indices
                 .extend([index, index + 2, index + 1, index, index + 3, index + 2]);
+            if leaf
+                && world.detailed_leaves
+                && adjacent == Block::Air
+                && !internal
+                && hash(379 + face as u32, cell.x + cell.y, cell.z).is_multiple_of(3)
+            {
+                let n = normal.as_vec3();
+                let origin = cell.as_vec3() + Vec3::splat(0.5) + n * 0.38;
+                let side = directions[0].as_vec3() * 0.46;
+                let rise = directions[1].as_vec3() * 0.29;
+                let tip = origin + n * 0.48 - Vec3::Y * 0.18;
+                let first = batch.vertices.len() as u16;
+                for (pos, uv) in [
+                    origin - side - rise,
+                    origin + side - rise,
+                    tip + side + rise,
+                    tip - side + rise,
+                ]
+                .into_iter()
+                .zip(uv)
+                {
+                    let mut v = Vertex::new2(pos, uv, WHITE);
+                    v.normal.y = 128.;
+                    batch.vertices.push(v);
+                }
+                batch
+                    .indices
+                    .extend([first, first + 2, first + 1, first, first + 3, first + 2]);
+            }
         }
     }
     if !batch.indices.is_empty() {

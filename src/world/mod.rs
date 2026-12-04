@@ -125,6 +125,9 @@ pub struct World {
     pub edits: Edits,
 }
 impl World {
+    pub fn seed(&self) -> u32 {
+        self.seed
+    }
     pub fn new(landscape: Landscape, seed: u32, edits: Edits) -> Self {
         Self {
             landscape,
@@ -356,6 +359,24 @@ impl World {
         }
         vegetation::anchor(self.seed, gx, gz, self.start_column(), self.landscape)
     }
+    pub fn inland_water_hint(&self, p: IVec2, r: i32) -> Option<IVec2> {
+        regions::inland_water_hint(self.seed, p, r, self.landscape)
+    }
+    pub fn water_profile(&self, p: IVec3) -> (f32, Vec2) {
+        let region = self.region(p.xz());
+        let column = region.map(|r| r.column(p.xz()));
+        let flow = column.map_or(Vec2::ZERO, |c| c.flow(self.seed, p.xz()));
+        if let Some(c) = column {
+            if region.is_some_and(|r| r.edits.is_empty()) {
+                return ((c.level - c.bed).max(1) as f32, flow);
+            }
+        }
+        let depth = (1..32)
+            .take_while(|d| self.get(p - IVec3::Y * *d).liquid())
+            .count()
+            + 1;
+        (depth as f32, flow)
+    }
     pub fn overview(&self, p: IVec2) -> (i32, Block) {
         if p.min_element() < 0 || p.max_element() >= self.landscape.size() {
             return (SEA, Block::Water);
@@ -398,7 +419,7 @@ impl World {
             .unwrap();
         r.edits
             .iter()
-            .filter(|(_, b)| !b.solid())
+            .filter(|(_, b)| !b.full_cube())
             .map(|(p, _)| p.y - 1)
             .fold(bed, i32::min)
             + 1

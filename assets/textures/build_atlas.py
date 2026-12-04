@@ -243,12 +243,12 @@ def tile(index, base, style):
     if style in ("needles", "leaves"):
         result.putalpha(0)
         # Overlapping twigs with paired needles or folded broad leaves.
-        for _ in range(42 if style=="leaves" else 50):
+        for _ in range(57 if style=="leaves" else 64):
             px, py = rng.integers(0, N, 2)
             angle=rng.uniform(0,2*np.pi)
             tangent=np.array([np.cos(angle),np.sin(angle)])
             normal=np.array([-tangent[1],tangent[0]])
-            length=rng.uniform(12,32)
+            length=rng.uniform(20,38)
             for ox in (-N,0,N):
                 for oy in (-N,0,N):
                     root=np.array([px+ox,py+oy])
@@ -257,23 +257,35 @@ def tile(index, base, style):
                     for j in range(2,9):
                         stem=root+tangent*length*j/10
                         for sign in (-1,1):
-                            tip=stem+tangent*4+normal*sign*(10-j*.55)
+                            tip=stem+tangent*5+normal*sign*(13-j*.55)
                             light=int(rng.integers(4,24))
                             color=(57+light,84+light,47+light//2,255)
                             if style=="needles":
                                 draw.line([tuple(stem),tuple(tip)],fill=color,width=2)
                             else:
                                 mid=(stem+tip)*.5
-                                draw.polygon([tuple(stem),tuple(mid+tangent*2.7),tuple(tip),tuple(mid-tangent*2.8)], fill=color)
+                                draw.polygon([tuple(stem),tuple(mid+tangent*3.6),tuple(tip),tuple(mid-tangent*3.8)], fill=color)
+                                draw.polygon([tuple(stem),tuple(mid+tangent*3.6),tuple(tip)], fill=(color[0]+10,color[1]+9,color[2]+3,255))
     return result
 
 
 def atlas():
     sheet = Image.new("RGBA", (1024, 1024))
     tiles = [tile(i, *row.split("|")[1:]) for i, row in enumerate(MATERIALS)]
-    # The mesh supplies the blade silhouette; the texture supplies its midrib and colour.
-    blade_light = 11*(1-Y/N) + 7*np.exp(-abs(X-N/2)/8)
-    grass = Image.fromarray(np.uint8(np.array([82,106,56]) + blade_light[...,None])).convert("RGBA")
+    # Each transparent card carries a whole tuft. Bent ribbons widen near the base.
+    grass = Image.new("RGBA",(N,N),(88,105,60,0))
+    brush = ImageDraw.Draw(grass)
+    rng = np.random.default_rng(419)
+    for i in range(46):
+        x = rng.uniform(8,N-8)
+        tip = np.clip(x+(x-N/2)*.22+rng.normal(0,10),1,N-2)
+        y = rng.uniform(4,71)
+        mid = x*.70+tip*.30
+        width = rng.uniform(1.7,3.6)
+        tone = int(rng.integers(-14,24))
+        brush.polygon([(x-width,N),(mid-width*.6,(N+y)*.5),(tip,y),
+                       (mid+width*.6,(N+y)*.5),(x+width,N)],fill=(78+tone,102+tone,48+tone//2,255))
+        brush.line([(mid,(N+y)*.5),(tip,y)],fill=(99+tone,123+tone,57+tone//2,255))
     tiles.append(grass)
     tiles.append(tile(57, "d6b787", "rings"))
     tiles += [tile(58,"839951","grass"),tile(59,"90a15a","grass")]

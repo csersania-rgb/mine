@@ -9,6 +9,6 @@ void main(){
  ivec2 p=ivec2(gl_GlobalInvocationID.xy),s=textureSize(Color,0);if(any(greaterThanEqual(p,s)))return;
  vec2 uv=(p+.5)/s;float z=texelFetch(Depth,p,0).r;
  vec4 world=Inv*vec4(uv*2.-1.,z*2.-1.,1.);vec4 last=Prev*vec4(world.xyz/world.w+Delta,1.);
- vec2 mv=(last.xy/last.w*.5+.5-uv)*s;
+ vec2 mv=last.w>.0001?(last.xy/last.w*.5+.5-uv)*s:vec2(0);
  imageStore(InputColor,p,texelFetch(Color,p,0));imageStore(InputDepth,p,vec4(z));imageStore(Motion,p,vec4(mv,0,0));
 }

@@ -1,0 +1,17 @@
+#version 430 core
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=13) uniform sampler2D Pyramid;
+layout(binding=14) uniform sampler2D Depth;
+layout(r32f,binding=0) writeonly uniform image2D OutputLevel;
+uniform int Level;
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(p,imageSize(OutputLevel))))return;
+    float z=0.;
+    if(Level==0)z=texelFetch(Depth,p,0).r;
+    else{
+        ivec2 last=textureSize(Pyramid,Level-1)-1;
+        for(int i=0;i<4;i++)z=max(z,texelFetch(Pyramid,min(2*p+ivec2(i&1,i>>1),last),Level-1).r);
+    }
+    imageStore(OutputLevel,p,vec4(z));
+}

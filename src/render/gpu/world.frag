@@ -4,7 +4,7 @@ layout(binding=4) uniform sampler2DArray Albedo;
 layout(binding=5) uniform sampler2DArray Detail;
 layout(binding=6) uniform sampler2DShadow ShadowMap;
 layout(binding=7) uniform sampler3D Radiance;
-in vec2 groundNormalXZ;
+in vec2 groundNormalXZ; in vec4 waterProfile;
 in vec3 local;in vec2 uv;in vec4 tint;flat in int tile;flat in int face;
 flat in uint edges;flat in int rotation;
 uniform float Near,Day;uniform int Cutout;uniform vec3 Sun;
@@ -13,22 +13,27 @@ layout(binding=10) uniform sampler2DShadow MovingMap;uniform mat4 MovingLight;un
 uniform float Range,Clock;uniform int GI;
 out vec4 color;
 #define sun Sun
+// A fixed tent kernel stays attached to the receiver as the sun moves.
+float softShadow(sampler2DShadow depth,vec3 q,float bias,float radius){
+    vec2 texel=radius/vec2(textureSize(depth,0));
+    float sum=0.;
+    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+        float weight=float((2-abs(x))*(2-abs(y)));
+        sum+=weight*texture(depth,vec3(q.xy+vec2(x,y)*texel,q.z-bias));
+    }
+    return sum/16.;
+}
 float farVisibility(sampler2DShadow depth, mat4 projection, vec3 p) {
     vec3 q=(projection*vec4(p,1)).xyz*.5+.5;
     if(any(lessThan(q,vec3(.002))) || any(greaterThan(q,vec3(.998)))) return 1.;
-    float edge=smoothstep(.43,.5,max(abs(q.x-.5),abs(q.y-.5)));
-    return mix(texture(depth,vec3(q.xy,q.z-.00004)),1.,edge);
+    float edge=smoothstep(.41,.495,max(abs(q.x-.5),abs(q.y-.5)));
+    return mix(softShadow(depth,q,.000035,1.1),1.,edge);
 }
 vec2 nearVisibility(sampler2DShadow depth, mat4 projection, vec3 p) {
     vec3 q=(projection*vec4(p,1)).xyz*.5+.5;
     if(any(lessThan(q,vec3(0))) || any(greaterThan(q,vec3(1)))) return vec2(0.,1.);
-    float sum=0.;
-    for(int i=0;i<4;i++){
-        vec2 o=(vec2(i&1,i>>1)-.5)*1.45/vec2(textureSize(depth,0));
-        sum+=texture(depth,vec3(q.xy+o,q.z-.000008));
-    }
-    float edge=smoothstep(.45,.5,max(abs(q.x-.5),abs(q.y-.5)));
-    return vec2(sum*.25*(1.-edge),edge);
+    float edge=smoothstep(.32,.49,max(abs(q.x-.5),abs(q.y-.5)));
+    return vec2(softShadow(depth,q,.000008,1.65)*(1.-edge),edge);
 }
 float horizonStrength(){ return smoothstep(.005,.085,Sun.y); }
 float sunlight(vec3 p){
@@ -80,9 +85,16 @@ void main(){
     if(face==7 || face==13) {
         flatNormal=normalize(vec3(groundNormalXZ.x,sqrt(max(1.-dot(groundNormalXZ,groundNormalXZ),.00001)),groundNormalXZ.y));
     }
-    if(face==13){
+    if((face==13 || face==7) && tile!=9 && tile!=12){
         vec3 soil=textureLod(Albedo,vec3(.5,.5,1.),7.).rgb*.76;
-        vec3 ground=mix(tint.rgb,soil,turfSide(flatNormal,view)*tint.a);
+        float side=turfSide(flatNormal,view)*tint.a;
+        vec3 base=tint.rgb;
+        if(horizontal<220.){
+            vec3 detail=texture(Albedo,vec3(pos.xz,tile)).rgb;
+            vec3 avg=textureLod(Albedo,vec3(.5,.5,tile),7.).rgb;
+            base*=mix(clamp(detail/max(avg,.03),.55,1.6),vec3(1.),smoothstep(75.,220.,horizontal));
+        }
+        vec3 ground=mix(base,soil,side);
         ground*=diffuseLight(max(dot(flatNormal,Sun),0.)*sunlight(local)*horizonStrength());
         vec3 horizon=mix(ground,vec3(.76,.82,.84),smoothstep(.74*Range,Range,horizontal));
         color=vec4(horizon*mix(vec3(.13,.17,.26),vec3(1.),Day),1.);
@@ -95,6 +107,7 @@ void main(){
     }
     vec4 texel=model?vec4(1):textureGrad(Albedo,coord,dx,dy);
     bool leaf=(tile==7 || tile==55);
+    if(leaf && face==0 && length((uv-.5)*vec2(1.8,1.65))>.90)discard;
     if(texel.a<.45 && (!leaf || Cutout!=0))discard;
     if(edges!=0u){
         vec2 f=clamp(uv,0.,1.);
@@ -139,16 +152,39 @@ void main(){
         vec4 indirect=(cone(start,normalize(n+t*.6))+cone(start,normalize(n-t*.6))+cone(start,normalize(n+b*.6)))/3.;
         lit+=albedo*(indirect.rgb*.43-vec3(indirect.a*.16))*(1.-smoothstep(14.,29.,dist));
     }
+    if(tile==56){
+        float blade=1.-clamp(uv.y,0.,1.);
+        float light=(.46+.54*max(Sun.y,0.))*strength*shadow;
+        lit=albedo*(.66+.52*light)*mix(.72,1.15,blade);
+    }
     if(leaf){
-        float wrap=.36+.64*max(0.,dot(n,sun));
+        float wrap=.35+.65*abs(dot(n,sun));
         float through=max(0.,dot(-view,sun));
-        lit=albedo*(vec3(.57,.61,.54)+vec3(.58,.64,.37)*(wrap+.28*through)*(.24+.76*shadow)*strength);
+        float transmission=(1.-smoothstep(.25,.85,abs(dot(n,view))))*.32+.68;
+        lit=albedo*(vec3(.52,.58,.49)+vec3(.60,.59,.40)*wrap*shadow*strength
+            +vec3(.96,.87,.40)*through*through*transmission*(.2+.8*shadow)*strength);
     }
     if(water) {
-        float fresnel=pow(1.-clamp(dot(view,normalize(vec3(n.x*.3,1.,n.z*.3))),0.,1.),3.);
-        float ripple=sin(pos.x*.9+pos.z*1.8+Clock*1.3)*sin(pos.z*2.3-Clock);
-        lit=mix(vec3(.18,.40,.39),vec3(.52,.68,.70),.18+.55*fresnel)
-            *(.88+.12*shadow)*mix(vec3(1.),tint.rgb,.35)+.012*ripple;
+        vec2 current=waterProfile.yz;
+        vec2 wind=vec2(.16,.08);
+        vec2 st=pos.xz-(wind+current*.85)*Clock;
+        vec2 bend=vec2(sin(st.y*.37+cos(st.x*.23)),cos(st.x*.49+sin(st.y*.27)));
+        vec2 phase=vec2(dot(st,vec2(.94,1.72)),dot(st,vec2(-2.82,1.6)))+bend*1.7;
+        float ripple=sin(phase.x)+.42*sin(phase.y);
+        vec2 slope=vec2(.043*cos(phase.x)-.025*cos(phase.y),.039*cos(phase.x)+.021*cos(phase.y));
+        slope*=1.-smoothstep(.35,2.5,max(fwidth(phase.x),fwidth(phase.y)));
+        vec3 wn=normalize(vec3(slope.x,1.,slope.y));
+        float path=waterProfile.x/max(.28,dot(view,wn));
+        vec3 transmission=exp(-vec3(.53,.23,.16)*path);
+        vec3 bottom=mix(vec3(.50,.46,.33),vec3(.32,.35,.25),tile==12?.76:.18);
+        vec3 body=mix(vec3(.045,.23,.23),bottom,transmission);
+        vec3 reflected=reflect(-view,wn);
+        vec3 sky=mix(vec3(.28,.47,.68),vec3(.74,.80,.82),exp(-3.*max(reflected.y,0.)));
+        float fresnel=.025+.975*pow(1.-max(0.,dot(view,wn)),5.);
+        lit=mix(body*(.60+.40*shadow),sky,fresnel);
+        lit+=vec3(1.,.90,.70)*pow(max(0.,dot(reflected,Sun)),160.)*shadow*strength;
+        float foam=smoothstep(.24,.92,waterProfile.w)*smoothstep(.65,1.18,ripple)*(.22+.66*length(current));
+        lit=mix(lit,vec3(.82,.85,.79),foam);
     }
     if(tile==11){
         float band=texel.b-texel.r;

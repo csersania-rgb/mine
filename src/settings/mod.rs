@@ -37,6 +37,8 @@ pub enum Upscale {
     #[default]
     Native,
     Fsr,
+    Fsr2,
+    Fsr3,
     Dlss,
 }
 
@@ -52,6 +54,7 @@ pub struct Settings {
     pub borderless: bool,
     pub aa: Aa,
     pub upscale: Upscale,
+    pub motion_blur: i32,
     pub dof: bool,
     pub anisotropy: i32,
     pub gi: bool,
@@ -75,7 +78,8 @@ impl Default for Settings {
             detailed_leaves: true,
             borderless: false,
             aa: Aa::Off,
-            upscale: Upscale::Native,
+            upscale: Upscale::Dlss,
+            motion_blur: 0,
             dof: false,
             anisotropy: 4,
             gi: true,
@@ -102,6 +106,7 @@ impl Settings {
         }
         self.lod_percent = self.lod_percent.clamp(60, 150);
         self.anisotropy = self.anisotropy.clamp(2, 16);
+        self.motion_blur = self.motion_blur.clamp(0, 100);
         self.fov = self.fov.clamp(55, 95);
         self.volume = self.volume.clamp(0, 100);
         self.sensitivity = self.sensitivity.clamp(10, 100);
