@@ -312,7 +312,7 @@ fn distant_chunks_unload_and_restore_edits_in_either_visit_order() {
 fn continent_restores_edits_at_the_floor_ceiling_and_outer_edge() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store(dir.path().into());
-    let mut world = World::new(Landscape::Continent, 317, Edits::new());
+    let mut world = World::new(Landscape::Continent, 317, Edits::default());
     assert_eq!(
         (
             world.landscape.size(),
@@ -361,7 +361,7 @@ fn continent_restores_edits_at_the_floor_ceiling_and_outer_edge() {
 
 #[test]
 fn character_stops_at_the_far_map_boundary() {
-    let mut world = World::new(Landscape::Continent, 1, Edits::new());
+    let mut world = World::new(Landscape::Continent, 1, Edits::default());
     let cell = ivec3(127_999, 1500, 127_990);
     world.load_neighbours(cell.xz() / CHUNK);
     world.edit(cell, Block::Granite);
@@ -620,8 +620,15 @@ fn commands_and_placement_restore_with_world() {
     s.progress.drop_block(Block::Clay, p);
     let dir = tempfile::tempdir().unwrap();
     let store = Store(dir.path().into());
-    s.save(&store).unwrap();
+    let snapshot = s.snapshot();
+    let writer = store.clone();
+    let job = std::thread::spawn(move || writer.save("test", &snapshot));
+    s.world.edit(p, Block::Stone);
+    s.world.set_facing(p, 0.);
+    s.progress.drops.clear();
+    job.join().unwrap().unwrap();
     let loaded = game::Session::open("test".into(), store.load("test").unwrap());
+    assert_eq!(loaded.world.get(p), Block::Grass);
     assert_eq!(loaded.world.time, 18000);
     assert_eq!(loaded.world.appearance(p), style);
     assert_eq!(loaded.progress.drops.len(), 1);
@@ -656,7 +663,7 @@ fn stacks_merge_to_sixty_four_and_throw_without_copying_items() {
 }
 #[test]
 fn diagonal_flight_retains_speed_at_large_world_coordinates() {
-    let mut w = World::new(Landscape::Mainland, 710, Edits::new());
+    let mut w = World::new(Landscape::Mainland, 710, Edits::default());
     let start = vec3(126000.5, 1460., 126000.5);
     w.load_neighbours(start.xz().as_ivec2() / CHUNK);
     let mut p = Player::spawn(
@@ -807,4 +814,26 @@ fn legacy_movement_bindings_get_distinct_inventory_and_toss_keys() {
             .len(),
         9
     );
+}
+
+#[test]
+fn creative_flight_keeps_crouch_until_clear_of_ceiling() {
+    let (mut world, mut player) = platform();
+    world.edit(ivec3(6, 51, 24), Block::RootHalf);
+    world.edit(ivec3(6, 53, 24), Block::Stone);
+    player.feet.y = 51.501;
+    player.update(
+        &world,
+        &Motion {
+            crouch: true,
+            ..still()
+        },
+        1. / 60.,
+    );
+    player.command("/cm");
+    player.update(&world, &still(), 1. / 60.);
+    assert!(player.crouched);
+    world.edit(ivec3(6, 53, 24), Block::Air);
+    player.update(&world, &still(), 1. / 60.);
+    assert!(!player.crouched);
 }

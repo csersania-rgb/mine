@@ -229,7 +229,7 @@ impl Player {
         let heading = vec3(self.yaw.sin(), 0., -self.yaw.cos());
         let horizontal = heading * motion.forward + heading.cross(Vec3::Y) * motion.strafe;
         self.crouched =
-            !self.flying && (motion.crouch || (self.crouched && Self::collides(world, self.feet)));
+            (!self.flying && motion.crouch) || (self.crouched && Self::collides(world, self.feet));
         if self.creative && self.flying {
             let vertical = i32::from(motion.jump) - i32::from(motion.crouch);
             let delta = (horizontal + Vec3::Y * vertical as f32).normalize_or_zero()

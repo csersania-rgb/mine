@@ -76,8 +76,8 @@ struct Pipeline {
     world_id: u64,
     timers: [u32; 4],
     issued: [bool; 4],
-    counters: [Buffer; 5],
-    culled: [u32; 4],
+    counters: [Buffer; 4],
+    culled: [u32; 6],
     inject: Program,
     gpu_ms: f32,
     pass_timers: PassTimers,
@@ -269,10 +269,10 @@ impl Pipeline {
             issued: [false; 4],
             counters: std::array::from_fn(|_| {
                 let b = Buffer::new();
-                b.data(&[0u32; 4]);
+                b.data(&[0u32; 6]);
                 b
             }),
-            culled: [0; 4],
+            culled: [0; 6],
             inject: Program::new(&[(gl::COMPUTE_SHADER, include_str!("inject.comp"))])?,
             gpu_ms: 0.,
             pass_timers: PassTimers::default(),
@@ -289,7 +289,10 @@ impl Pipeline {
                 "Видимы {}   вне кадра {}   перекрыты {}",
                 self.culled[0], self.culled[1], self.culled[2]
             ),
-            format!("Треугольники после отсечения {}", self.culled[3]),
+            format!(
+                "За дальностью {}   заменены LOD {}   треугольники {}",
+                self.culled[4], self.culled[5], self.culled[3]
+            ),
             format!(
                 "Поток рендера {:0.2} мс   интервал GL {:0.2} мс",
                 self.cpu_ms, self.gpu_ms
@@ -320,7 +323,7 @@ impl Pipeline {
             #[cfg(not(windows))]
             let _guard = Guard::save();
             let timer = self.frame % 4;
-            if self.issued[timer] {
+            if profile && self.issued[timer] {
                 let mut ready = 0;
                 gl::GetQueryObjectiv(self.timers[timer], gl::QUERY_RESULT_AVAILABLE, &mut ready);
                 if ready != 0 {
@@ -331,17 +334,16 @@ impl Pipeline {
                     gl::GetBufferSubData(
                         gl::SHADER_STORAGE_BUFFER,
                         0,
-                        16,
+                        std::mem::size_of_val(&self.culled) as _,
                         self.culled.as_mut_ptr().cast(),
                     );
                     self.issued[timer] = false;
                 }
             }
-            let timing = !self.issued[timer];
-            let counter = &self.counters[if timing { timer } else { 4 }];
-            counter.data(&[0u32; 4]);
-            counter.bind(3);
+            let timing = profile && !self.issued[timer];
+            self.counters[timer].bind(3);
             if timing {
+                self.counters[timer].data(&[0u32; 6]);
                 gl::BeginQuery(gl::TIME_ELAPSED, self.timers[timer]);
             }
             gl::BindVertexArray(self.vao);
@@ -442,6 +444,7 @@ impl Pipeline {
             gl::DepthFunc(gl::LEQUAL);
             self.batch.ready.bind(9, gl::TEXTURE_2D);
             self.cull.use_program();
+            self.cull.i(c"CollectStats", timing as i32);
             let tree_range = if terrain.horizon.tiles.is_empty() {
                 f32::MAX
             } else {
@@ -602,8 +605,8 @@ impl Pipeline {
             mark(Mark::AtmosphereEnd);
             let mut result = &f.post.color;
             let upscale_start = (profile && (fsr || dlss)).then(Instant::now);
-            let reconstructed = fsr
-                && self.temporal.evaluate(
+            let fsr_output = if fsr {
+                self.temporal.evaluate(
                     s.upscale,
                     f,
                     temporal::Camera {
@@ -615,20 +618,17 @@ impl Pipeline {
                         far: far_plane,
                         fov: v.fov.to_radians(),
                     },
-                );
-            let reconstructed = reconstructed
-                || dlss
-                    && self.dlss.evaluate(
-                        f,
-                        vp,
-                        self.prev,
-                        origin - self.prev_origin,
-                        jitter,
-                        !valid,
-                    );
+                )
+            } else {
+                None
+            };
+            let dlss_output = dlss
+                && self
+                    .dlss
+                    .evaluate(f, vp, self.prev, origin - self.prev_origin, jitter, !valid);
             self.upscale_ms = upscale_start.map(|start| start.elapsed().as_secs_f32() * 1000.);
             mark(Mark::Post);
-            if reconstructed {
+            if fsr_output.is_some() || dlss_output {
                 result = &f.up.color;
             } else if s.aa == Aa::Taa {
                 let hi = self.frame % 2;
@@ -663,7 +663,8 @@ impl Pipeline {
                     Upscale::Native
                 },
             );
-            self.effects.display(result, f, spatial);
+            self.effects
+                .display(fsr_output.unwrap_or(result.0), f, spatial);
             mark(Mark::End);
             if timing {
                 gl::EndQuery(gl::TIME_ELAPSED);

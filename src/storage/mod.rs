@@ -26,6 +26,7 @@ pub struct Entry {
     pub name: String,
     pub seed: u32,
 }
+#[derive(Clone)]
 pub struct Store(pub PathBuf);
 
 pub fn timestamp() -> u128 {
@@ -36,15 +37,20 @@ pub fn timestamp() -> u128 {
 }
 
 fn read<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
-    Ok(serde_json::from_reader(fs::File::open(path)?)?)
+    Ok(serde_json::from_reader(io::BufReader::new(
+        fs::File::open(path)?,
+    ))?)
 }
 
 fn write<T: Serialize>(path: &Path, data: &T) -> io::Result<()> {
     let parent = path.parent().unwrap();
     fs::create_dir_all(parent)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(tmp.as_file_mut(), data)?;
-    tmp.flush()?;
+    {
+        let mut writer = io::BufWriter::new(tmp.as_file_mut());
+        serde_json::to_writer(&mut writer, data)?;
+        writer.flush()?;
+    }
     tmp.as_file().sync_all()?;
     // A Windows reader can briefly deny replacement of the destination file.
     // Keep the completed temporary file and retry the same atomic rename.

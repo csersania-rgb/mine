@@ -16,7 +16,7 @@ pub const HEIGHT: i32 = 64;
 pub const SEA: i32 = 10;
 pub const CHUNK: i32 = 16;
 pub const ISLAND_SIZE: i32 = 1024;
-pub type Edits = BTreeMap<u64, Block>;
+pub type Edits = Arc<BTreeMap<u64, Block>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Landscape {
@@ -228,7 +228,7 @@ impl World {
         self.in_bounds(cell) && self.edits.get(&self.index(cell)) == Some(&Block::Air)
     }
     pub fn mesh_snapshot(&self, key: IVec2) -> Self {
-        let mut snapshot = Self::new(self.landscape, self.seed, Edits::new());
+        let mut snapshot = Self::new(self.landscape, self.seed, Edits::default());
         for z in -1..=1 {
             for x in -1..=1 {
                 let k = key + ivec2(x, z);
@@ -245,8 +245,7 @@ impl World {
             for z in lo.y..hi.y {
                 let start = self.index(ivec3(lo.x, self.landscape.bottom(), z));
                 let end = start + (hi.x - lo.x) as u64 * self.stride();
-                snapshot
-                    .edits
+                Arc::make_mut(&mut snapshot.edits)
                     .extend(self.edits.range(start..end).map(|(&k, &v)| (k, v)));
             }
         }
@@ -338,7 +337,7 @@ impl World {
         if self.facing.contains_key(&key) {
             Arc::make_mut(&mut self.facing).remove(&key);
         }
-        self.edits.insert(key, block);
+        Arc::make_mut(&mut self.edits).insert(key, block);
         let above = p + IVec3::Y;
         if !matches!(block, Block::Grass | Block::Dirt | Block::Moss)
             && self.get(above) == Block::TallGrass

@@ -34,6 +34,7 @@ pub struct App {
     worlds: Vec<Entry>,
     menu: Menu,
     page: Page,
+    autosave: Option<std::thread::JoinHandle<io::Result<()>>>,
     last_save: f64,
     debug: bool,
     notice: Option<(String, f64)>,
@@ -79,13 +80,26 @@ impl App {
             worlds: Vec::new(),
             menu: Menu::default(),
             page: Page::Home,
+            autosave: None,
             last_save: 0.,
             debug: false,
             notice,
         }
     }
 
+    fn finish_autosave(&mut self) -> io::Result<()> {
+        if let Some(job) = self.autosave.take() {
+            job.join()
+                .map_err(|_| io::Error::other("Поток автосохранения завершился с ошибкой"))??;
+        }
+        Ok(())
+    }
+
     fn persist(&mut self) -> io::Result<()> {
+        // Finish the older write before replacing it with the current snapshot.
+        if let Err(error) = self.finish_autosave() {
+            self.error(error);
+        }
         if let Some(session) = &self.session {
             session.save(&self.store)?;
         }
@@ -248,6 +262,7 @@ impl App {
         };
         let profiling = self.debug;
         let measure = || profiling.then(Instant::now);
+        let shortcuts = measure();
         #[cfg(windows)]
         let left_window = crate::windows_input::take_deactivation();
         #[cfg(not(windows))]
@@ -291,6 +306,7 @@ impl App {
         {
             shortcut = Some(Action::Go(Page::Command));
         }
+        cpu.actions = elapsed(shortcuts);
         if self.page == Page::Settings {
             ui::background(&self.menu_background);
         } else if let Some(session) = &mut self.session {
@@ -460,10 +476,24 @@ impl App {
         }
         cpu.interface = elapsed(interface);
         let actions = measure();
-        if self.page == Page::Play && get_time() - self.last_save > 20. {
-            self.last_save = get_time();
-            if let Err(e) = self.persist() {
-                self.error(e);
+        if self.autosave.as_ref().is_some_and(|job| job.is_finished()) {
+            if let Err(error) = self.finish_autosave() {
+                self.error(error);
+            }
+        }
+        if self.page == Page::Play && get_time() - self.last_save > 20. && self.autosave.is_none() {
+            if let Some(session) = &self.session {
+                let save = session.snapshot();
+                let store = self.store.clone();
+                let id = session.id.clone();
+                self.last_save = get_time();
+                match std::thread::Builder::new()
+                    .name("autosave".into())
+                    .spawn(move || store.save(&id, &save))
+                {
+                    Ok(job) => self.autosave = Some(job),
+                    Err(error) => self.error(error),
+                }
             }
         }
         let exit = match self.action(shortcut.unwrap_or(action)) {
@@ -473,7 +503,7 @@ impl App {
                 false
             }
         };
-        cpu.actions = elapsed(actions);
+        cpu.actions += elapsed(actions);
         self.cpu_frame = cpu;
         exit
     }

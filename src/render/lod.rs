@@ -183,15 +183,16 @@ impl Clipmap {
                 })
                 .collect();
             self.staged.retain(|k, _| wanted.contains(k));
-            self.wanted = wanted.clone();
-            self.queue = wanted
-                .into_iter()
+            self.wanted = wanted;
+            self.queue = self
+                .wanted
+                .iter()
+                .copied()
                 .filter(|k| !self.tiles.contains_key(k) && !self.staged.contains_key(k))
                 .collect();
             self.queue.sort_by_key(|&(x, z, s, _, _)| {
                 std::cmp::Reverse((ivec2(x + s / 2, z + s / 2) - center).length_squared())
             });
-            self.revision = serial();
             self.anchor = Some((anchor, distance, world.near));
         }
         if self.wanted.is_empty() {

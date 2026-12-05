@@ -52,8 +52,9 @@ impl Effects {
         }
         &f.history[0].color
     }
-    pub unsafe fn display(&self, tex: &Texture, f: &Frames, fsr: bool) {
-        tex.bind(4, gl::TEXTURE_2D);
+    pub unsafe fn display(&self, texture: u32, f: &Frames, fsr: bool) {
+        gl::ActiveTexture(gl::TEXTURE4);
+        gl::BindTexture(gl::TEXTURE_2D, texture);
         if fsr {
             f.up.bind();
             self.fsr[0].use_program();

@@ -15,6 +15,7 @@ pub enum Pass {
     FarShadow,
     Occluder,
 }
+#[derive(Clone, Copy, PartialEq)]
 #[repr(C)]
 struct Descriptor {
     bounds: [f32; 4],
@@ -29,7 +30,11 @@ pub struct Batch {
     pub ready: Texture,
     pub(super) descriptions: Buffer,
     commands: Buffer,
+    descriptor_capacity: usize,
+    sorted: Vec<Descriptor>,
+    order_anchor: Option<IVec2>,
     locations: HashMap<u64, (usize, usize)>,
+    active: HashSet<u64>,
     free: Vec<(usize, usize)>,
     capacity: usize,
     tail: usize,
@@ -47,7 +52,11 @@ impl Batch {
             ready: Texture::image(64, 64, gl::R8, gl::RED, None),
             descriptions: Buffer::new(),
             commands: Buffer::new(),
+            descriptor_capacity: 0,
+            sorted: Vec::new(),
+            order_anchor: None,
             locations: HashMap::new(),
+            active: HashSet::new(),
             free: Vec::new(),
             capacity: 0,
             tail: 0,
@@ -75,37 +84,46 @@ impl Batch {
     }
     pub unsafe fn sync(&mut self, t: &Terrain, eye: Vec3) {
         let rev = (t.revision, t.horizon.revision);
+        let anchor = eye.xz().as_ivec2() / 32;
         if self.revision == rev {
+            if self.order_anchor != Some(anchor) {
+                let descriptors = self.sorted.clone();
+                self.publish(descriptors, eye);
+                self.order_anchor = Some(anchor);
+            }
             return;
         }
-        self.revision = rev;
-        let mut ready = [0u8; 64 * 64];
-        for (k, mesh) in &t.meshes {
-            ready[(k.x.rem_euclid(64) + k.y.rem_euclid(64) * 64) as usize] =
-                if mesh.generated_trees { 255 } else { 127 };
+        self.order_anchor = Some(anchor);
+        if self.revision.0 != rev.0 || self.sorted.is_empty() {
+            let mut ready = [0u8; 64 * 64];
+            for (k, mesh) in &t.meshes {
+                ready[(k.x.rem_euclid(64) + k.y.rem_euclid(64) * 64) as usize] =
+                    if mesh.generated_trees { 255 } else { 127 };
+            }
+            self.ready.bind(9, gl::TEXTURE_2D);
+            gl::TexSubImage2D(
+                gl::TEXTURE_2D,
+                0,
+                0,
+                0,
+                64,
+                64,
+                gl::RED,
+                gl::UNSIGNED_BYTE,
+                ready.as_ptr().cast(),
+            );
         }
-        self.ready.bind(9, gl::TEXTURE_2D);
-        gl::TexSubImage2D(
-            gl::TEXTURE_2D,
-            0,
-            0,
-            0,
-            64,
-            64,
-            gl::RED,
-            gl::UNSIGNED_BYTE,
-            ready.as_ptr().cast(),
-        );
+        self.revision = rev;
         let meshes = || {
             t.meshes
                 .values()
                 .chain(t.horizon.tiles.values())
                 .filter(|m| !m.packed.is_empty())
         };
-        let live = meshes().map(|m| m.packed.len()).sum::<usize>();
-        let active: HashSet<_> = meshes().map(|m| m.serial).collect();
+        self.active.clear();
+        self.active.extend(meshes().map(|m| m.serial));
         self.locations.retain(|key, span| {
-            if active.contains(key) {
+            if self.active.contains(key) {
                 true
             } else {
                 self.free.push(*span);
@@ -128,8 +146,10 @@ impl Batch {
             }
         }
         gl::BindBuffer(gl::SHADER_STORAGE_BUFFER, self.vertices.0);
-        let mut descriptors = Vec::new();
+        let mut descriptors = Vec::with_capacity(self.active.len());
+        let mut live = 0;
         for m in meshes() {
+            live += m.packed.len();
             let start = if let Some(&(offset, _)) = self.locations.get(&m.serial) {
                 offset
             } else {
@@ -205,6 +225,9 @@ impl Batch {
         }
         self.quads = live / 4;
         self.count = descriptors.len() as i32;
+        self.publish(descriptors, eye);
+    }
+    unsafe fn publish(&mut self, mut descriptors: Vec<Descriptor>, eye: Vec3) {
         descriptors.sort_by_key(|d| {
             let mid = vec2(
                 d.bounds[0] + d.bounds[2] * 0.5,
@@ -218,8 +241,42 @@ impl Batch {
             .max()
             .unwrap_or(0);
         self.prepare_indices(max_vertices);
-        self.descriptions.data(&descriptors);
-        self.commands.data(&vec![[0u32; 5]; self.count as usize]);
+        if descriptors.len() > self.descriptor_capacity {
+            self.descriptor_capacity = descriptors.len().next_power_of_two();
+            for (buffer, element_size) in [
+                (&self.descriptions, size_of::<Descriptor>()),
+                (&self.commands, size_of::<[u32; 5]>()),
+            ] {
+                gl::BindBuffer(gl::SHADER_STORAGE_BUFFER, buffer.0);
+                gl::BufferData(
+                    gl::SHADER_STORAGE_BUFFER,
+                    (self.descriptor_capacity * element_size) as _,
+                    ptr::null(),
+                    gl::DYNAMIC_DRAW,
+                );
+            }
+            self.sorted.clear();
+        }
+        // Preserve the unchanged prefix and suffix, including on a camera-only resort.
+        let first = descriptors
+            .iter()
+            .zip(&self.sorted)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let mut end = descriptors.len();
+        while end > first && self.sorted.get(end - 1) == Some(&descriptors[end - 1]) {
+            end -= 1;
+        }
+        if first < end {
+            gl::BindBuffer(gl::SHADER_STORAGE_BUFFER, self.descriptions.0);
+            gl::BufferSubData(
+                gl::SHADER_STORAGE_BUFFER,
+                (first * size_of::<Descriptor>()) as _,
+                ((end - first) * size_of::<Descriptor>()) as _,
+                descriptors[first..end].as_ptr().cast(),
+            );
+        }
+        self.sorted = descriptors;
     }
     pub unsafe fn draw(
         &self,

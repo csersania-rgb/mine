@@ -1,6 +1,6 @@
 [package]
 name = "mine"
-version = "0.12.53"
+version = "0.12.54"
 edition = "2021"
 description = "Однопользовательская воксельная песочница"
 
@@ -8,7 +8,7 @@ description = "Однопользовательская воксельная п�
 gl = "0.14"
 libloading = "0.8"
 macroquad = { version = "0.4.16", features = ["audio"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tempfile = "3"
 

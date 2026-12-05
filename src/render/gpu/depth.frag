@@ -2,7 +2,7 @@
 layout(binding=9) uniform sampler2D Ready;
 layout(binding=4) uniform sampler2DArray Albedo;
 in vec2 uv;flat in int tile;
-in vec3 local;flat in int face;
+in vec3 local;flat in int face; flat in int rotation;
 uniform vec3 Eye,Origin; uniform float TerrainRange,Near;uniform int Cutout;
 uniform float TreeRange;
 bool nativeAt(vec2 p){
@@ -26,7 +26,9 @@ void main(){
  if(face==15 || (face>=9 && face<=12) || hidePatch(local.xz+Origin.xz))discard;
  if(tile==56 && texture(Albedo,vec3(uv,tile)).a<.42)discard;
  if(Cutout!=0 && (tile==7||tile==55)){
-    float alpha=texture(Albedo,vec3(uv,tile)).a;
-    if(alpha<.5)discard;
+    vec2 rotated=uv;
+    for(int turn=0;turn<rotation;turn++)rotated=vec2(-rotated.y,rotated.x);
+    float alpha=texture(Albedo,vec3(rotated,tile)).a;
+    if(alpha<.45)discard;
  }
 }

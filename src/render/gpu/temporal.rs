@@ -72,7 +72,7 @@ pub unsafe fn output(f: &Frames, texture: u32) {
 }
 #[cfg(ffx)]
 extern "C" {
-    fn mine_fsr_open(path: *const u16, mode: i32) -> *mut std::ffi::c_void;
+    fn mine_fsr_open(path: *const u16, mode: i32, gpu_sync: bool) -> *mut std::ffi::c_void;
     fn mine_fsr_prepare(
         p: *mut std::ffi::c_void,
         w: i32,
@@ -98,8 +98,6 @@ pub struct FidelityFx {
     #[cfg(ffx)]
     mode: Upscale,
     #[cfg(ffx)]
-    staging: Option<(i32, i32, [Texture; 3])>,
-    #[cfg(ffx)]
     program: Program,
 }
 impl FidelityFx {
@@ -110,17 +108,15 @@ impl FidelityFx {
             #[cfg(ffx)]
             mode: Upscale::Native,
             #[cfg(ffx)]
-            staging: None,
-            #[cfg(ffx)]
             program: Program::new(&[(gl::COMPUTE_SHADER, include_str!("motion.comp"))])?,
         })
     }
     #[cfg(not(ffx))]
-    pub unsafe fn evaluate(&mut self, _: Upscale, _: &Frames, _: Camera) -> bool {
-        false
+    pub unsafe fn evaluate(&mut self, _: Upscale, _: &Frames, _: Camera) -> Option<u32> {
+        None
     }
     #[cfg(ffx)]
-    pub unsafe fn evaluate(&mut self, mode: Upscale, f: &Frames, c: Camera) -> bool {
+    pub unsafe fn evaluate(&mut self, mode: Upscale, f: &Frames, c: Camera) -> Option<u32> {
         use std::os::windows::ffi::OsStrExt;
         if self.mode != mode {
             mine_fsr_close(self.handle);
@@ -133,54 +129,24 @@ impl FidelityFx {
                     .encode_wide()
                     .chain(Some(0))
                     .collect();
-                self.handle =
-                    mine_fsr_open(path.as_ptr(), if mode == Upscale::Fsr2 { 2 } else { 3 });
+                self.handle = mine_fsr_open(
+                    path.as_ptr(),
+                    if mode == Upscale::Fsr2 { 2 } else { 3 },
+                    extension("GL_EXT_semaphore_win32") && extension("GL_EXT_semaphore"),
+                );
             }
         }
         let (w, h, ow, oh, _) = f.size;
         let mut ids = [0; 4];
         if !self.handle.is_null() && mine_fsr_prepare(self.handle, w, h, ow, oh, ids.as_mut_ptr()) {
-            if self
-                .staging
-                .as_ref()
-                .is_none_or(|(sw, sh, _)| (*sw, *sh) != (w, h))
-            {
-                self.staging = Some((
-                    w,
-                    h,
-                    [gl::RGBA16F, gl::R32F, gl::RG16F]
-                        .map(|format| Texture::image(w, h, format, gl::RGBA, None)),
-                ));
-            }
-            let staging = &self.staging.as_ref().unwrap().2;
-            let local = [staging[0].0, staging[1].0, staging[2].0, 0];
             inputs(
                 &self.program,
                 f,
                 c.vp,
                 if c.reset { c.vp } else { c.prev },
                 if c.reset { Vec3::ZERO } else { c.delta },
-                &local,
+                &ids,
             );
-            for (src, dst) in local.iter().zip(ids).take(3) {
-                gl::CopyImageSubData(
-                    *src,
-                    gl::TEXTURE_2D,
-                    0,
-                    0,
-                    0,
-                    0,
-                    dst,
-                    gl::TEXTURE_2D,
-                    0,
-                    0,
-                    0,
-                    0,
-                    w,
-                    h,
-                    1,
-                );
-            }
             if mine_fsr_run(
                 self.handle,
                 // Shared texture rows retain their GL order. The SDK subtracts
@@ -192,13 +158,12 @@ impl FidelityFx {
                 c.fov,
                 c.reset,
             ) {
-                output(f, ids[3]);
-                return true;
+                return Some(ids[3]);
             }
         }
         CAPABILITIES.fetch_and(!bit(mode), Ordering::Relaxed);
         eprintln!("MINE: {mode:?} unavailable on this adapter; restoring native resolution");
-        false
+        None
     }
 }
 #[cfg(ffx)]

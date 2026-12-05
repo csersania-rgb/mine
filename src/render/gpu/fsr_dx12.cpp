@@ -34,7 +34,29 @@ struct Upscaler {
   ffxCreateContextDescUpscale desc{};
   ComPtr<ID3D12Device> device;
   ComPtr<ID3D12CommandQueue> queue;
-  ComPtr<ID3D12CommandAllocator> alloc;
+  struct Frame {
+    ComPtr<ID3D12CommandAllocator> alloc;
+    UINT64 complete = 0;
+  };
+  std::array<Frame, 3> frames;
+  size_t frameIndex = 0;
+  GLuint inputsReady = 0, outputReady = 0;
+  // The GL driver may open the imported Win32 handles on first signal/wait.
+  HANDLE inputHandle = nullptr, outputHandle = nullptr;
+  ComPtr<ID3D12Fence> inputFence;
+  bool checkedInputSignal = false;
+  void(APIENTRY *genSem)(GLsizei, GLuint *) =
+      proc<decltype(genSem)>("glGenSemaphoresEXT");
+  void(APIENTRY *delSem)(GLsizei, const GLuint *) =
+      proc<decltype(delSem)>("glDeleteSemaphoresEXT");
+  void(APIENTRY *importSem)(GLuint, GLenum, HANDLE) =
+      proc<decltype(importSem)>("glImportSemaphoreWin32HandleEXT");
+  void(APIENTRY *value)(GLuint, GLenum, const UINT64 *) =
+      proc<decltype(value)>("glSemaphoreParameterui64vEXT");
+  using Barrier = void(APIENTRY *)(GLuint, GLuint, const GLuint *, GLuint,
+                                   const GLuint *, const GLenum *);
+  Barrier signal = proc<Barrier>("glSignalSemaphoreEXT"),
+          wait = proc<Barrier>("glWaitSemaphoreEXT");
   ComPtr<ID3D12GraphicsCommandList> list;
   ComPtr<ID3D12Fence> fence;
   UINT64 submitted = 0;
@@ -53,7 +75,7 @@ struct Upscaler {
       proc<decltype(storage)>("glTexStorageMem2DEXT");
   void(APIENTRY *getBytes)(GLenum, unsigned char *) =
       proc<decltype(getBytes)>("glGetUnsignedBytevEXT");
-  bool init(const wchar_t *path, int mode) {
+  bool init(const wchar_t *path, int mode, bool gpuSync) {
     if (!newMemory || !freeMemory || !parameter || !import || !storage ||
         !getBytes)
       return false;
@@ -101,19 +123,44 @@ struct Upscaler {
     if (!major)
       return false;
     D3D12_COMMAND_QUEUE_DESC queueDesc{};
+    for (auto &frame : frames)
+      if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                IID_PPV_ARGS(&frame.alloc))))
+        return false;
     if (FAILED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue))) ||
-        FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                              IID_PPV_ARGS(&alloc))) ||
         FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                         alloc.Get(), nullptr,
+                                         frames[0].alloc.Get(), nullptr,
                                          IID_PPV_ARGS(&list))) ||
-        FAILED(list->Close()) ||
-        FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE,
-                                   IID_PPV_ARGS(&fence))))
+        FAILED(list->Close()))
+      return false;
+    if (gpuSync && genSem && delSem && importSem && value && signal && wait) {
+      inputsReady = importFence(inputFence, inputHandle);
+      outputReady = importFence(fence, outputHandle);
+    }
+    if (!fence && FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE,
+                                             IID_PPV_ARGS(&fence))))
       return false;
     backend = {{FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12, &version.header},
                device.Get()};
     return true;
+  }
+  GLuint importFence(ComPtr<ID3D12Fence> &sharedFence, HANDLE &handle) {
+    if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED,
+                                   IID_PPV_ARGS(&sharedFence))))
+      return 0;
+    if (FAILED(device->CreateSharedHandle(sharedFence.Get(), nullptr,
+                                          GENERIC_ALL, nullptr, &handle)))
+      return 0;
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    GLuint sem = 0;
+    genSem(1, &sem);
+    importSem(sem, 0x9594 /* HANDLE_TYPE_D3D12_FENCE_EXT */, handle);
+    if (glGetError() != GL_NO_ERROR) {
+      delSem(1, &sem);
+      return 0;
+    }
+    return sem;
   }
   void release() {
     if (fence && fence->GetCompletedValue() < submitted)
@@ -133,7 +180,17 @@ struct Upscaler {
     }
   }
   ~Upscaler() {
+    if (context)
+      glFinish();
     release();
+    if (inputsReady)
+      delSem(1, &inputsReady);
+    if (outputReady)
+      delSem(1, &outputReady);
+    if (inputHandle)
+      CloseHandle(inputHandle);
+    if (outputHandle)
+      CloseHandle(outputHandle);
     if (dll)
       FreeLibrary(dll);
   }
@@ -169,6 +226,11 @@ struct Upscaler {
     glGenTextures(1, &s.texture);
     glBindTexture(GL_TEXTURE_2D, s.texture);
     storage(GL_TEXTURE_2D, 1, internal, w, h, s.memory, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,
+                    0x812F /* CLAMP_TO_EDGE */);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
     return glGetError() == GL_NO_ERROR;
   }
   bool prepare(UINT w, UINT h, UINT ow, UINT oh, GLuint *ids) {
@@ -189,16 +251,20 @@ struct Upscaler {
           !texture(shared[2], w, h, DXGI_FORMAT_R16G16_FLOAT, 0x822F) ||
           !texture(shared[3], ow, oh, DXGI_FORMAT_R16G16B16A16_FLOAT, 0x881A))
         return false;
-      std::fprintf(stderr, "MINE: FSR %d active %ux%u -> %ux%u\n", major, w, h,
-                   ow, oh);
+      std::fprintf(stderr, "MINE: FSR %d active %ux%u -> %ux%u (%s sync)\n",
+                   major, w, h, ow, oh, outputReady ? "shared fence" : "CPU");
     }
     for (int i = 0; i < 4; i++)
       ids[i] = shared[i].texture;
     return true;
   }
   bool run(float x, float y, float ms, float farPlane, float fov, bool reset) {
-    glFinish(); // hand shared texture ownership to D3D
-    if (FAILED(alloc->Reset()) || FAILED(list->Reset(alloc.Get(), nullptr)))
+    auto &frame = frames[frameIndex];
+    if (frame.complete > fence->GetCompletedValue() &&
+        FAILED(fence->SetEventOnCompletion(frame.complete, nullptr)))
+      return false;
+    if (FAILED(frame.alloc->Reset()) ||
+        FAILED(list->Reset(frame.alloc.Get(), nullptr)))
       return false;
     auto ref = [&](size_t i) {
       return ffxApiGetResourceDX12(shared[i].resource.Get(),
@@ -226,18 +292,60 @@ struct Upscaler {
     d.viewSpaceToMetersFactor = 1;
     if (dispatch(&context, &d.header) || FAILED(list->Close()))
       return false;
+    GLuint textures[4];
+    const GLenum general = 0x958D; // GL_LAYOUT_GENERAL_EXT / COMMON
+    const GLenum layouts[4] = {general, general, general, general};
+    for (size_t i = 0; i < shared.size(); ++i)
+      textures[i] = shared[i].texture;
+    UINT64 next = submitted + 1;
+    if (inputsReady) {
+      value(inputsReady, 0x9595 /* D3D12_FENCE_VALUE_EXT */, &next);
+      signal(inputsReady, 0, nullptr, 4, textures, layouts);
+      glFlush();
+      // Some ICDs import a fence but do not signal it from GL. Verify the
+      // first submission before inserting an otherwise unbounded queue wait.
+      bool signalOk = glGetError() == GL_NO_ERROR;
+      if (signalOk && !checkedInputSignal) {
+        glFinish();
+        checkedInputSignal = true;
+        signalOk = inputFence->GetCompletedValue() == next;
+      }
+      if (!signalOk) {
+        delSem(1, &inputsReady);
+        inputsReady = 0;
+        std::fprintf(
+            stderr, "MINE: FSR input fence unavailable, using GL completion\n");
+      }
+    }
+    if (inputsReady) {
+      if (FAILED(queue->Wait(inputFence.Get(), next)))
+        return false;
+    } else {
+      glFinish();
+    }
     ID3D12CommandList *work[] = {list.Get()};
     queue->ExecuteCommandLists(1, work);
-    UINT64 next = submitted + 1;
     if (FAILED(queue->Signal(fence.Get(), next)))
       return false;
-    submitted = next;
+    frame.complete = submitted = next;
+    frameIndex = (frameIndex + 1) % frames.size();
+    if (outputReady) {
+      value(outputReady, 0x9595, &next);
+      wait(outputReady, 0, nullptr, 4, textures, layouts);
+      if (glGetError() == GL_NO_ERROR)
+        return true;
+      delSem(1, &outputReady);
+      outputReady = 0;
+      std::fprintf(stderr,
+                   "MINE: FSR output fence unavailable, using CPU wait\n");
+    }
     return SUCCEEDED(fence->SetEventOnCompletion(next, nullptr));
   }
 };
-extern "C" Upscaler *mine_fsr_open(const wchar_t *path, int mode) {
+extern "C" Upscaler *mine_fsr_open(const wchar_t *path, int mode,
+                                   bool gpuSync) {
   auto p = std::make_unique<Upscaler>();
-  return p->init(path, mode) ? p.release() : nullptr;
+  return p->init(path, mode, gpuSync) ? p.release() : nullptr;
 }
 extern "C" bool mine_fsr_prepare(Upscaler *p, int w, int h, int ow, int oh,
                                  GLuint *ids) {

@@ -81,7 +81,7 @@ impl Session {
             }
         }
         save.progress.normalize();
-        world.facing = std::sync::Arc::new(std::mem::take(&mut save.progress.facing));
+        world.facing = std::mem::take(&mut save.progress.facing);
         world.time = save.progress.time;
         let terrain = Terrain::new(&world);
         let mut player = Player::spawn(&world, save.pose);
@@ -106,33 +106,33 @@ impl Session {
         }
     }
     pub fn save(&self, store: &Store) -> io::Result<()> {
-        store.save(
-            &self.id,
-            &Save {
-                version: match self.world.landscape {
-                    Landscape::Classic => 1,
-                    Landscape::Watershed => 2,
-                    Landscape::Continent => 3,
-                    Landscape::MainlandV4 => 4,
-                    Landscape::MainlandV5 => 5,
-                    Landscape::MainlandV6 => 6,
-                    Landscape::Mainland => 7,
-                },
-                name: self.name.clone(),
-                seed: self.seed,
-                edits: self.world.edits.clone(),
-                pose: Some(self.player.pose()),
-                slot: self.slot,
-                creative: self.player.creative,
-                progress: inventory::Progress {
-                    facing: (*self.world.facing).clone(),
-                    flight: Some(self.player.flying),
-                    time: self.world.time,
-                    speed: self.player.speed,
-                    ..self.progress.clone()
-                },
+        store.save(&self.id, &self.snapshot())
+    }
+    pub fn snapshot(&self) -> Save {
+        Save {
+            version: match self.world.landscape {
+                Landscape::Classic => 1,
+                Landscape::Watershed => 2,
+                Landscape::Continent => 3,
+                Landscape::MainlandV4 => 4,
+                Landscape::MainlandV5 => 5,
+                Landscape::MainlandV6 => 6,
+                Landscape::Mainland => 7,
             },
-        )
+            name: self.name.clone(),
+            seed: self.seed,
+            edits: self.world.edits.clone(),
+            pose: Some(self.player.pose()),
+            slot: self.slot,
+            creative: self.player.creative,
+            progress: inventory::Progress {
+                facing: self.world.facing.clone(),
+                flight: Some(self.player.flying),
+                time: self.world.time,
+                speed: self.player.speed,
+                ..self.progress.clone()
+            },
+        }
     }
     pub fn command(&mut self, line: &str) -> String {
         let cmd: Vec<_> = line.split_whitespace().collect();

@@ -53,9 +53,9 @@ impl PassTimers {
             use Mark::*;
             self.times = Some([
                 ("Тени", ms(Shadows, IndirectLight)),
-                ("Рассеянный свет GI", ms(IndirectLight, Occlusion)),
+                ("Обновление карты GI", ms(IndirectLight, Occlusion)),
                 ("Глубина и Hi-Z", ms(Occlusion, World)),
-                ("Мир, модели и MSAA", ms(World, Clouds)),
+                ("Мир, модели, GI и MSAA", ms(World, Clouds)),
                 ("Облака", ms(Clouds, Atmosphere)),
                 ("Атмосфера и туман", ms(Atmosphere, AtmosphereEnd)),
                 ("Сглаживание и вывод", ms(Post, End)),

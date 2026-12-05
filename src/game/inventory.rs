@@ -31,7 +31,7 @@ pub struct Progress {
     pub time: u16,
     pub speed: f32,
     pub flight: Option<bool>,
-    pub facing: BTreeMap<u64, u8>,
+    pub facing: std::sync::Arc<BTreeMap<u64, u8>>,
 }
 impl Default for Progress {
     fn default() -> Self {
@@ -41,7 +41,7 @@ impl Default for Progress {
             time: 6000,
             speed: 1.,
             flight: None,
-            facing: BTreeMap::new(),
+            facing: Default::default(),
         }
     }
 }

@@ -217,6 +217,7 @@ pub async fn run() {
         terrain.stream(&mut world, eye, s.distance, &atlas);
         let stream = started.elapsed().as_secs_f32() * 1000. - pre;
         let model = Avatar::new(&player, tick * 0.12, 0.6, false);
+        renderer.profile(profiling || frame >= 352);
         renderer.scene(
             (&terrain, &world),
             View {

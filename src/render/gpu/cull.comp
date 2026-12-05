@@ -4,10 +4,10 @@ struct Chunk {vec4 bounds; vec4 vertical; uvec4 draw;};
 layout(std430,binding=1) readonly buffer Chunks {Chunk chunks[];};
 struct Draw {uint count, instances, firstIndex, baseVertex, baseInstance;};
 layout(std430,binding=2) writeonly buffer Commands {Draw commands[];};
-layout(std430,binding=3) buffer Stats {uint visibleCount,frustumCount,occludedCount,triangleCount;};
+layout(std430,binding=3) buffer Stats {uint visibleCount,frustumCount,occludedCount,triangleCount,rangeCount,lodCount;};
 uniform mat4 VP;
 uniform vec3 Origin,Eye;
-uniform int Count,Shadow;
+uniform int Count,Shadow,CollectStats;
 uniform float Range,Near;uniform float TreeRange; uniform int ReadyAll; uniform float TerrainRange;
 layout(binding=9) uniform sampler2D Ready;
 layout(binding=13) uniform sampler2D HiZ;
@@ -16,6 +16,29 @@ void main(){
     Chunk c=chunks[id];vec3 low=vec3(c.bounds.x,c.vertical.x,c.bounds.y);
     vec3 high=low+vec3(c.bounds.z,c.vertical.y-c.vertical.x,c.bounds.z);
     if(c.bounds.w>=-512.){low.xz-=.85;high.xz+=.85;}
+    float nearDist=length(clamp(Eye.xz,low.xz,high.xz)-Eye.xz);
+    if(nearDist>=Range){
+        if(Shadow==0 && CollectStats!=0)atomicAdd(rangeCount,1);
+        commands[id]=Draw(0u,0u,0u,0u,0u);
+        return;
+    }
+    bool covered=false;
+    // Discard fully covered clipmap patches before issuing their draw commands.
+    float farthest=length(max(abs(low.xz-Eye.xz),abs(high.xz-Eye.xz)));
+    if(ReadyAll!=0 && c.bounds.w < -512. && farthest < min(Near,TreeRange)-18.) covered=true;
+    if(c.bounds.w >= -512. && TerrainRange>Near && distance((low.xz+high.xz)*.5,Eye.xz)>Near) covered=true;
+    if(c.bounds.w == -641.){
+        // An edited LOD tile covers exactly one native chunk.
+        vec2 center=c.bounds.xy+c.bounds.zz*.5;
+        ivec2 chunk=ivec2(floor(c.bounds.xy/16.));
+        if(distance(center,Eye.xz)<=Near && texelFetch(Ready,chunk&63,0).r>.1)covered=true;
+    }
+    if(Shadow==3 && c.bounds.w< -512.)covered=true;
+    if(covered){
+        if(Shadow==0 && CollectStats!=0)atomicAdd(lodCount,1);
+        commands[id]=Draw(0u,0u,0u,0u,0u);
+        return;
+    }
     vec2 loUV=vec2(1),hiUV=vec2(0);float closest=1.;bool projectable=true;int outside=63;
     for(int i=0;i<8;i++){
         vec3 corner=mix(low,high,vec3(i&1,(i>>1)&1,i>>2));
@@ -31,18 +54,7 @@ void main(){
             }
         }
     }
-    bool visible=outside==0 && length(clamp(Eye.xz,low.xz,high.xz)-Eye.xz)<Range;
-    // Discard fully covered clipmap patches before issuing their draw commands.
-    float farthest=length(max(abs(low.xz-Eye.xz),abs(high.xz-Eye.xz)));
-    if(ReadyAll!=0 && c.bounds.w < -512. && farthest < min(Near,TreeRange)-18.) visible=false;
-    if(c.bounds.w >= -512. && TerrainRange>Near && distance((low.xz+high.xz)*.5,Eye.xz)>Near) visible=false;
-    if(c.bounds.w == -641.){
-        // An edited LOD tile covers exactly one native chunk.
-        vec2 center=c.bounds.xy+c.bounds.zz*.5;
-        ivec2 chunk=ivec2(floor(c.bounds.xy/16.));
-        if(distance(center,Eye.xz)<=Near && texelFetch(Ready,chunk&63,0).r>.1)visible=false;
-    }
-    if(Shadow==3 && c.bounds.w< -512.)visible=false;
+    bool visible=outside==0;
     bool inView=visible;
     if(visible && Shadow==0 && projectable){
         vec2 size=textureSize(HiZ,0);
@@ -54,7 +66,6 @@ void main(){
                     max(texelFetch(HiZ,ivec2(a.x,b.y),lod).r,texelFetch(HiZ,ivec2(b.x,a.y),lod).r));
         visible=closest<=z+.000003;
     }
-    float nearDist=length(clamp(Eye.xz,low.xz,high.xz)-Eye.xz);
     uint vertexCount=(nearDist>48. || Shadow==2)?c.draw.w:c.draw.x;
     if(c.bounds.w < -512.){
         bool boundary=nearDist<Near+14. && (ReadyAll==0 || farthest>Near-14.);
@@ -62,7 +73,7 @@ void main(){
     }
     if(c.vertical.w>.5 && distance((low.xz+high.xz)*.5,Eye.xz)>TreeRange)vertexCount=uint(c.vertical.z);
     if(Shadow==3)vertexCount=min(vertexCount,uint(c.vertical.z));
-    if(Shadow==0){
+    if(Shadow==0 && CollectStats!=0){
         if(visible){atomicAdd(visibleCount,1);atomicAdd(triangleCount,vertexCount/3u);}
         else if(inView)atomicAdd(occludedCount,1);else atomicAdd(frustumCount,1);
     }
