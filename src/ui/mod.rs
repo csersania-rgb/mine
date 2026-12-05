@@ -1,3 +1,4 @@
+pub mod performance;
 mod widgets;
 use crate::{
     blocks::{Block, PALETTE},

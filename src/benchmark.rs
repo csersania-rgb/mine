@@ -16,6 +16,8 @@ pub async fn run() {
         return;
     }
     let args: Vec<_> = std::env::args().collect();
+    let profiling = args.iter().any(|s| s == "--profile");
+    renderer.profile(profiling);
     let option = |name| {
         args.windows(2)
             .find(|a| a[0] == name)
@@ -272,7 +274,15 @@ pub async fn run() {
         .windows(2)
         .map(|w| (w[1] - w[0]).as_secs_f64() * 1000.)
         .collect();
-    if args.iter().any(|s| s == "--profile") {
+    if profiling {
+        if let Some(passes) = renderer.pass_times() {
+            for (label, ms) in passes {
+                eprintln!("GPU OpenGL · {label} {ms:.2} ms");
+            }
+        }
+        if let Some(ms) = renderer.upscale_ms() {
+            eprintln!("FSR / DLSS bridge on render thread {ms:.2} ms");
+        }
         profile.sort_by(|a, b| b.0.total_cmp(&a.0));
         eprintln!(
             "Slow frames (total, route, streaming, render, frame): {:?}",

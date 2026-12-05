@@ -522,16 +522,16 @@ impl Terrain {
             && self.horizon.settled()
             && self.worker.as_ref().is_none_or(|w| w.busy.is_empty())
     }
-    pub fn diagnostics(&self) -> Vec<String> {
-        vec![
-            format!(
-                "Чанки {}   очередь {}   LOD {}",
-                self.meshes.len(),
-                self.pending.len() + self.worker.as_ref().map_or(0, |w| w.busy.len()),
-                self.horizon.tiles.len()
-            ),
-            format!("Генерация и меши CPU   {:0.2} мс", self.stream_ms),
-        ]
+    pub fn streaming_ms(&self) -> f32 {
+        self.stream_ms
+    }
+    pub fn chunk_summary(&self) -> String {
+        format!(
+            "Чанки {}   очередь {}   LOD {}",
+            self.meshes.len(),
+            self.pending.len() + self.worker.as_ref().map_or(0, |w| w.busy.len()),
+            self.horizon.tiles.len()
+        )
     }
     pub fn rebuild(&mut self, world: &World, p: IVec3, atlas: &Texture2D) {
         self.edit_revision = super::packed::serial();

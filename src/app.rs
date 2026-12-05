@@ -6,7 +6,11 @@ use crate::{
     sounds::Sounds,
     storage::{timestamp, Entry, Save, Store},
     textures,
-    ui::{self, Action, Menu, Page, Ui},
+    ui::{
+        self,
+        performance::{CpuFrame, FrameHistory},
+        Action, Menu, Page, Ui,
+    },
     world::hash,
 };
 use macroquad::prelude::*;
@@ -22,6 +26,8 @@ pub struct App {
     renderer: Renderer,
     menu_background: Texture2D,
     frame_rate: FrameRate,
+    history: FrameHistory,
+    cpu_frame: CpuFrame,
     store: Store,
     settings: Settings,
     session: Option<Session>,
@@ -61,6 +67,8 @@ impl App {
         Self {
             menu_background: textures::menu_background(),
             frame_rate: FrameRate::default(),
+            history: FrameHistory::default(),
+            cpu_frame: CpuFrame::default(),
             renderer,
             sounds: Sounds::load().await,
             atlas,
@@ -222,11 +230,24 @@ impl App {
         self.settings.fps_limit
     }
 
+    pub fn profiling(&self) -> bool {
+        self.debug
+    }
+    pub fn record_limiter(&mut self, elapsed: Duration) {
+        self.cpu_frame.limiter = elapsed.as_secs_f32() * 1000.;
+    }
     pub fn frame(&mut self, now: Instant) -> bool {
+        self.history.record(now);
         self.frame_rate.record(now);
         if is_key_pressed(KeyCode::F3) && self.page != Page::Command {
             self.debug = !self.debug;
         }
+        let mut cpu = CpuFrame::default();
+        let elapsed = |start: Option<Instant>| {
+            start.map_or(0., |start| start.elapsed().as_secs_f32() * 1000.)
+        };
+        let profiling = self.debug;
+        let measure = || profiling.then(Instant::now);
         #[cfg(windows)]
         let left_window = crate::windows_input::take_deactivation();
         #[cfg(not(windows))]
@@ -273,12 +294,18 @@ impl App {
         if self.page == Page::Settings {
             ui::background(&self.menu_background);
         } else if let Some(session) = &mut self.session {
+            let prepare = measure();
             self.renderer.prepare();
+            self.renderer.profile(profiling);
+            cpu.render = elapsed(prepare);
             session
                 .terrain
                 .configure(&mut session.world, &self.settings);
             if self.page == Page::Play && shortcut.is_none() {
+                let update = measure();
                 session.update(&self.settings, &self.sounds, &self.atlas);
+                cpu.streaming = session.terrain.streaming_ms();
+                cpu.simulation = (elapsed(update) - cpu.streaming).max(0.);
             }
             if self.page == Page::Loading {
                 session.terrain.stream(
@@ -287,7 +314,9 @@ impl App {
                     self.settings.distance,
                     &self.atlas,
                 );
+                cpu.streaming = session.terrain.streaming_ms();
             }
+            let models = measure();
             let player = &session.player;
             let hit = if self.page == Page::Play {
                 session.target()
@@ -309,7 +338,9 @@ impl App {
                 hit.filter(|h| session.world.get(h.cell) == crate::blocks::Block::TallGrass)
                     .map(|h| h.cell),
             );
+            cpu.models = elapsed(models);
             if self.page != Page::Loading {
+                let scene = measure();
                 self.renderer.scene(
                     (&session.terrain, &session.world),
                     View {
@@ -322,10 +353,13 @@ impl App {
                     Some(&avatar),
                     &self.settings,
                 );
+                cpu.render += elapsed(scene);
+                cpu.upscale = self.renderer.upscale_ms();
             }
         } else {
             ui::background(&self.menu_background);
         }
+        let interface = measure();
         let ui = Ui::new(&self.font);
         let action = match self.page {
             Page::Loading => {
@@ -333,7 +367,7 @@ impl App {
                 clear_background(ui::INK);
                 ui.center("Загрузка мира", ui.w * 0.5, ui.h * 0.5, 30., ui::CREAM);
                 ui.center(
-                    &s.terrain.diagnostics()[0],
+                    &s.terrain.chunk_summary(),
                     ui.w * 0.5,
                     ui.h * 0.5 + 40.,
                     16.,
@@ -370,35 +404,52 @@ impl App {
                 Action::None
             }
         };
-        if self.debug || self.settings.show_fps {
-            let mut rows = vec![self.frame_rate.label().to_owned()];
-            if self.debug {
-                if let Some(s) = &self.session {
-                    let p = s.player.feet.floor().as_ivec3();
-                    rows.push(format!(
-                        "{}   X {}   Y {}   Z {}",
-                        s.world.biome(p.xz()).map_or("Остров", |b| b.name()),
-                        p.x,
-                        p.y,
-                        p.z
-                    ));
-                    rows.extend(s.terrain.diagnostics());
-                }
-                rows.extend(self.renderer.diagnostics());
-                let (aa, upscale) = self.renderer.presented();
+        if self.debug {
+            let mut rows = Vec::new();
+            let in_scene =
+                !matches!(self.page, Page::Settings | Page::Loading) && self.session.is_some();
+            if let Some(session) = &self.session {
+                let p = session.player.feet.floor().as_ivec3();
                 rows.push(format!(
-                    "{} × {}   {:?}   {:?}",
-                    screen_width() as i32,
-                    screen_height() as i32,
-                    aa,
-                    upscale
+                    "{}   X {}   Y {}   Z {}",
+                    session.world.biome(p.xz()).map_or("Остров", |b| b.name()),
+                    p.x,
+                    p.y,
+                    p.z
                 ));
+                rows.push(session.terrain.chunk_summary());
             }
-            let w = rows.iter().map(|v| ui.width(v, 14.)).fold(0., f32::max) + 20.;
-            ui.rect(ui.w - w - 12., 8., w, rows.len() as f32 * 20. + 6., ui::INK);
-            for (i, row) in rows.iter().enumerate() {
-                ui.right(row, ui.w - 22., 26. + i as f32 * 20., 14., ui::CREAM);
+            if in_scene {
+                rows.extend(self.renderer.diagnostics());
             }
+            let (aa, upscale) = self.renderer.presented();
+            let render_mode = if in_scene {
+                format!("   {aa:?}   {upscale:?}")
+            } else {
+                String::new()
+            };
+            rows.push(format!(
+                "{} × {}{render_mode}",
+                screen_width() as i32,
+                screen_height() as i32
+            ));
+            ui::performance::panel(
+                &ui,
+                self.frame_rate.label(),
+                &rows,
+                &self.history,
+                &self.cpu_frame,
+                if in_scene {
+                    self.renderer.pass_times().map(|p| p.as_slice())
+                } else {
+                    None
+                },
+            );
+        } else if self.settings.show_fps {
+            let label = self.frame_rate.label();
+            let w = ui.width(label, 14.) + 20.;
+            ui.rect(ui.w - w - 12., 8., w, 26., ui::INK);
+            ui.right(label, ui.w - 22., 26., 14., ui::CREAM);
         }
         if let Some((message, until)) = &self.notice {
             if get_time() < *until {
@@ -407,19 +458,24 @@ impl App {
                 ui.center(message, ui.w / 2., ui.h - 125., 15., ui::GOLD);
             }
         }
+        cpu.interface = elapsed(interface);
+        let actions = measure();
         if self.page == Page::Play && get_time() - self.last_save > 20. {
             self.last_save = get_time();
             if let Err(e) = self.persist() {
                 self.error(e);
             }
         }
-        match self.action(shortcut.unwrap_or(action)) {
+        let exit = match self.action(shortcut.unwrap_or(action)) {
             Ok(exit) => exit,
             Err(e) => {
                 self.error(e);
                 false
             }
-        }
+        };
+        cpu.actions = elapsed(actions);
+        self.cpu_frame = cpu;
+        exit
     }
 }
 

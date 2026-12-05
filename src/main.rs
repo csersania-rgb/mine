@@ -71,7 +71,16 @@ async fn main() {
             break;
         }
         next_frame().await;
-        pacing.wait(start, app.fps_limit());
+        let wait = app.profiling().then(std::time::Instant::now);
+        let limit = app.fps_limit();
+        pacing.wait(start, limit);
+        if let Some(wait) = wait {
+            app.record_limiter(if limit > 0 {
+                wait.elapsed()
+            } else {
+                std::time::Duration::ZERO
+            });
+        }
     }
 }
 

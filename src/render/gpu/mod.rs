@@ -5,6 +5,9 @@ mod effects;
 mod glutil;
 mod hiz;
 mod materials;
+mod pass_timers;
+pub(super) use pass_timers::PassTimes;
+use pass_timers::{Mark, PassTimers};
 mod shadows;
 mod targets;
 mod temporal;
@@ -77,12 +80,15 @@ struct Pipeline {
     culled: [u32; 4],
     inject: Program,
     gpu_ms: f32,
+    pass_timers: PassTimers,
+    upscale_ms: Option<f32>,
     cpu_ms: f32,
     device: String,
     dlss: dlss::Bridge,
 }
 pub struct Renderer {
     context: context::Context,
+    pub profile: bool,
     pipeline: Option<Pipeline>,
     pending: Option<(String, dlss::Bridge)>,
 }
@@ -105,9 +111,16 @@ impl Renderer {
             Some(Self {
                 context,
                 pipeline: None,
+                profile: false,
                 pending: Some((device, dlss)),
             })
         }
+    }
+    pub fn pass_times(&self) -> Option<&PassTimes> {
+        self.pipeline.as_ref()?.pass_timers.times.as_ref()
+    }
+    pub fn upscale_ms(&self) -> Option<f32> {
+        self.pipeline.as_ref()?.upscale_ms
     }
     pub fn presented(&self) -> Option<(Aa, Upscale)> {
         self.pipeline.as_ref().map(|p| p.presented)
@@ -152,10 +165,14 @@ impl Renderer {
         unsafe {
             get_internal_gl().flush();
             if let Some(_scope) = self.context.enter() {
-                self.pipeline
-                    .as_mut()
-                    .unwrap()
-                    .scene(terrain, world, v, hit, avatar, s);
+                self.pipeline.as_mut().unwrap().scene(
+                    terrain,
+                    world,
+                    v,
+                    hit,
+                    avatar,
+                    (s, self.profile),
+                );
             }
         }
     }
@@ -258,6 +275,8 @@ impl Pipeline {
             culled: [0; 4],
             inject: Program::new(&[(gl::COMPUTE_SHADER, include_str!("inject.comp"))])?,
             gpu_ms: 0.,
+            pass_timers: PassTimers::default(),
+            upscale_ms: None,
             cpu_ms: 0.,
             device,
             dlss,
@@ -272,7 +291,7 @@ impl Pipeline {
             ),
             format!("Треугольники после отсечения {}", self.culled[3]),
             format!(
-                "CPU рендер {:0.2} мс   GPU {:0.2} мс",
+                "Поток рендера {:0.2} мс   интервал GL {:0.2} мс",
                 self.cpu_ms, self.gpu_ms
             ),
             format!(
@@ -288,10 +307,16 @@ impl Pipeline {
         v: &View,
         hit: Option<Hit>,
         avatar: Option<&Avatar>,
-        s: &Settings,
+        (s, profile): (&Settings, bool),
     ) {
         unsafe {
             let started = Instant::now();
+            let queries = self.pass_timers.sample(profile, self.frame);
+            let mark = |stage: Mark| {
+                if let Some(ids) = queries {
+                    gl::QueryCounter(ids[stage as usize], gl::TIMESTAMP);
+                }
+            };
             #[cfg(not(windows))]
             let _guard = Guard::save();
             let timer = self.frame % 4;
@@ -433,6 +458,7 @@ impl Pipeline {
             self.depth.v3(c"Eye", eye);
             self.depth.f(c"TerrainRange", v.distance);
             let casters_programs = (&self.cull, &self.depth);
+            mark(Mark::Shadows);
             let light = self
                 .shadow
                 .render(v.eye, sun, &self.batch, casters_programs);
@@ -447,6 +473,7 @@ impl Pipeline {
             self.depth.mat(c"VP", moving_light);
             self.depth.v3(c"Origin", origin);
             draw_model(0, casters);
+            mark(Mark::IndirectLight);
             if s.gi && self.materials.voxelize(world, v.eye, terrain.edit_revision) {
                 self.shadow.bind(6);
                 self.inject.use_program();
@@ -466,8 +493,10 @@ impl Pipeline {
                 self.materials.volume.bind(7, gl::TEXTURE_3D);
                 gl::GenerateMipmap(gl::TEXTURE_3D);
             }
+            mark(Mark::Occlusion);
             self.hiz
                 .build(&self.batch, &self.cull, vp, v.eye, world.near as f32);
+            mark(Mark::World);
             let scene = f.multi.as_ref().unwrap_or(&f.scene);
             scene.bind();
             gl::ClearColor(0., 0., 0., 0.);
@@ -524,6 +553,7 @@ impl Pipeline {
                 gl::DepthFunc(gl::LEQUAL);
                 gl::Disable(gl::DEPTH_TEST);
             }
+            mark(Mark::Clouds);
             f.scene.depth.as_ref().unwrap().bind(5, gl::TEXTURE_2D);
             self.cloud_noise.bind(11, gl::TEXTURE_3D);
             f.clouds.bind();
@@ -536,6 +566,7 @@ impl Pipeline {
             self.sky.f(c"Clock", get_time() as f32);
             self.sky.f(c"Range", v.distance);
             triangle();
+            mark(Mark::Atmosphere);
             f.clouds.color.bind(12, gl::TEXTURE_2D);
             f.post.bind();
             f.scene.color.bind(4, gl::TEXTURE_2D);
@@ -568,7 +599,9 @@ impl Pipeline {
             atmos.i(c"Dof", s.dof as i32);
             atmos.f(c"Range", v.distance);
             triangle();
+            mark(Mark::AtmosphereEnd);
             let mut result = &f.post.color;
+            let upscale_start = (profile && (fsr || dlss)).then(Instant::now);
             let reconstructed = fsr
                 && self.temporal.evaluate(
                     s.upscale,
@@ -583,7 +616,7 @@ impl Pipeline {
                         fov: v.fov.to_radians(),
                     },
                 );
-            if reconstructed
+            let reconstructed = reconstructed
                 || dlss
                     && self.dlss.evaluate(
                         f,
@@ -592,8 +625,10 @@ impl Pipeline {
                         origin - self.prev_origin,
                         jitter,
                         !valid,
-                    )
-            {
+                    );
+            self.upscale_ms = upscale_start.map(|start| start.elapsed().as_secs_f32() * 1000.);
+            mark(Mark::Post);
+            if reconstructed {
                 result = &f.up.color;
             } else if s.aa == Aa::Taa {
                 let hi = self.frame % 2;
@@ -629,6 +664,7 @@ impl Pipeline {
                 },
             );
             self.effects.display(result, f, spatial);
+            mark(Mark::End);
             if timing {
                 gl::EndQuery(gl::TIME_ELAPSED);
                 self.issued[timer] = true;

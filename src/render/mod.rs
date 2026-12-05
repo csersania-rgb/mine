@@ -118,6 +118,17 @@ impl Renderer {
         }
     }
 
+    pub fn profile(&mut self, enabled: bool) {
+        if let Some(gpu) = &mut self.advanced {
+            gpu.profile = enabled;
+        }
+    }
+    pub fn pass_times(&self) -> Option<&gpu::PassTimes> {
+        self.advanced.as_ref()?.pass_times()
+    }
+    pub fn upscale_ms(&self) -> Option<f32> {
+        self.advanced.as_ref()?.upscale_ms()
+    }
     pub fn presented(&self) -> (crate::settings::Aa, crate::settings::Upscale) {
         self.advanced
             .as_ref()
