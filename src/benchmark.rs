@@ -150,7 +150,37 @@ pub async fn run() {
             best.0, best.1
         );
     }
-    let river = args.iter().any(|a| a == "--river").then(|| {
+    let rapids = args.iter().any(|a| a == "--rapids");
+    let river = (rapids || args.iter().any(|a| a == "--river")).then(|| {
+        if rapids {
+            for r in 1i32..=384 {
+                for i in -r..=r {
+                    for offset in [ivec2(r, i), ivec2(-r, i), ivec2(i, r), ivec2(i, -r)] {
+                        let p = spawn + offset;
+                        let (level, block) = world.overview(p);
+                        if block != crate::blocks::Block::FreshWater {
+                            continue;
+                        }
+                        let mut descent = IVec2::ZERO;
+                        for step in [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y] {
+                            if world.overview(p + step) == (level - 1, block) {
+                                descent += step;
+                            }
+                        }
+                        if descent.x != 0 && descent.y != 0 {
+                            eprintln!(
+                                "Diagonal rapid at {p:?}, level {level}, descent {descent:?}"
+                            );
+                            return (
+                                p.as_vec2() + Vec2::splat(0.5),
+                                descent.as_vec2().normalize(),
+                            );
+                        }
+                    }
+                }
+            }
+            panic!("missing diagonal rapid");
+        }
         let water = (-48..=48)
             .flat_map(|z| (-48..=48).map(move |x| ivec2(x, z)))
             .map(|d| spawn + d)
@@ -220,12 +250,22 @@ pub async fn run() {
         let (eye, forward) = if wall {
             (wall_eye, -Vec3::Z)
         } else if let Some((start, dir)) = river {
-            let q = start + dir * tick * 0.16;
-            let y = world.overview(q.as_ivec2()).0 as f32;
-            (
-                vec3(q.x, y + 4.0, q.y),
-                vec3(dir.x, -0.16, dir.y).normalize(),
-            )
+            if rapids {
+                let y = world.overview(start.as_ivec2()).0 as f32;
+                let side = vec2(-dir.y, dir.x);
+                let q = start - dir * 3.5 + side * (1.8 + (tick * 0.016).sin());
+                (
+                    vec3(q.x, y + 3.8, q.y),
+                    vec3(dir.x, -0.82, dir.y).normalize(),
+                )
+            } else {
+                let q = start + dir * tick * 0.16;
+                let y = world.overview(q.as_ivec2()).0 as f32;
+                (
+                    vec3(q.x, y + 4.0, q.y),
+                    vec3(dir.x, -0.16, dir.y).normalize(),
+                )
+            }
         } else if let Some(height) = option("--altitude").and_then(|v| v.parse::<f32>().ok()) {
             (
                 vec3(player.feet.x, height, player.feet.z),

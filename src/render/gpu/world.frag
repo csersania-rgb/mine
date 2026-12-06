@@ -4,8 +4,8 @@ layout(binding=4) uniform sampler2DArray Albedo;
 layout(binding=5) uniform sampler2DArray Detail;
 layout(binding=6) uniform sampler2DShadow ShadowMap;
 layout(binding=7) uniform sampler3D Radiance;
-in vec2 groundNormalXZ; in vec4 waterProfile;
-in vec3 local;in vec2 uv;in vec4 tint;flat in int tile;flat in int face;
+centroid in vec2 groundNormalXZ; centroid in vec4 waterProfile;
+in vec3 local;in vec2 uv;centroid in vec4 tint;flat in int tile;flat in int face;
 flat in uint edges;flat in int rotation;
 uniform float Near,Day;uniform int Cutout;uniform vec3 Sun;
 uniform vec3 Origin,Eye,Grid,Hit;
@@ -90,14 +90,14 @@ float turfSide(vec3 normal,vec3 view){
     float side=max(dot(normal.xz,view.xz),0.);
     return side/max(side+max(normal.y,0.)*max(view.y,.12),.001);
 }
-float foamCells(vec2 p){
-    p*=4.;
-    vec2 cell=floor(p), f=fract(p)-.5;
-    vec2 jitter=fract(sin(vec2(dot(cell,vec2(37.,19.)),dot(cell,vec2(13.,71.))))*4358.)-.5;
-    float radius=.10+.11*fract(jitter.x*5.);
-    float d=length(f-jitter*.44);
-    float aa=clamp(fwidth(d),.02,.12);
-    return 1.-smoothstep(radius-aa,radius+aa,d);
+layout(binding=11) uniform sampler3D FlowNoise;
+// Both ripple components and the broken foam share one advected coordinate.
+vec3 waterPattern(vec2 p, float lod){
+    vec2 q=p*(2.5/64.);
+    vec2 slope=vec2(textureLod(FlowNoise,vec3(q,.25),lod).r,
+                    textureLod(FlowNoise,vec3(q,.75),lod).r)-.5;
+    float froth=textureLod(FlowNoise,vec3(q*4.+slope*.012,.5),lod+1.).r;
+    return vec3(slope,smoothstep(.53,.77,froth));
 }
 void main(){
     vec3 pos=local+Origin,view=normalize(Eye-local);float dist=length(local-Eye);
@@ -110,8 +110,8 @@ void main(){
     }
     if((face==13 || face==7) && tile!=9 && tile!=12){
         vec3 soil=textureLod(Albedo,vec3(.5,.5,1.),7.).rgb*.76;
-        float side=turfSide(flatNormal,view)*tint.a;
-        vec3 base=tint.rgb;
+        float side=clamp(turfSide(flatNormal,view)*tint.a,0.,1.);
+        vec3 base=clamp(tint.rgb,0.,1.);
         if(horizontal<220.){
             vec3 detail=texture(Albedo,vec3(pos.xz,tile)).rgb;
             vec3 avg=textureLod(Albedo,vec3(.5,.5,tile),7.).rgb;
@@ -188,38 +188,34 @@ void main(){
     }
     if(water) {
         vec2 current=waterProfile.yz;
-        // Two fixed, periodic phases advect crests along the flow. Interpolating
-        // velocity times an ever-growing clock would stretch ripples at banks.
         float speed=length(current);
-        vec2 k1=vec2(1.45,.83), k2=vec2(-1.02,2.14);
-        vec2 p1=pos.xz;
-        // Blend two bounded advection intervals so neighbouring flow directions
-        // remain continuous even after hours of play.
-        float cycle=fract(Clock*.25), phase2=fract(cycle+.5);
         vec2 velocity=speed>.01?current:vec2(.09,.045);
-        vec2 st=p1-velocity*(4.*cycle);
-        vec2 st2=p1-velocity*(4.*phase2);
-        float blend=abs(2.*cycle-1.);
-        vec2 phase=vec2(dot(st,k1),dot(st,k2));
-        vec2 other=vec2(dot(st2,k1),dot(st2,k2));
-        vec2 slope=mix(.022*k1*cos(phase.x)+.011*k2*cos(phase.y),
-                       .022*k1*cos(other.x)+.011*k2*cos(other.y),blend);
-        slope*=1.-smoothstep(.25,2.,length(fwidth(pos.xz)));
+        float footprint=length(fwidth(pos.xz));
+        float lod=clamp(log2(max(footprint*2.5,.5)),-1.,5.);
+        // Fade each moving patch out before it wraps. Independent travelling
+        // sine waves previously sent crests across the flow at different angles.
+        float cycle=fract(Clock*.25);
+        vec3 a=waterPattern(pos.xz-velocity*(4.*cycle),lod);
+        vec3 b=waterPattern(pos.xz-velocity*(4.*fract(cycle+.5)),lod);
+        vec3 pattern=mix(a,b,smoothstep(0.,1.,abs(2.*cycle-1.)));
+        vec2 slope=pattern.xy*.085*(1.-smoothstep(.25,2.,footprint));
         bool lip=(face>=3 && face<=6) || (face>=9 && face<=12) || face==15;
-        vec3 wn=lip ? normalize(receiverNormal+vec3(slope.x,0.,slope.y)) : normalize(vec3(slope.x,1.,slope.y));
-        float path=waterProfile.x/max(.28,dot(view,wn));
+        vec3 surface=lip ? receiverNormal : vec3(current*waterProfile.w*.18,1.).xzy;
+        vec3 wn=normalize(surface+vec3(slope.x,0.,slope.y));
+        // Thin MSAA triangles must not extrapolate absorption to negative depth.
+        float path=clamp(waterProfile.x,0.,31.875)/max(.28,dot(view,wn));
         vec3 transmission=exp(-vec3(.53,.23,.16)*path);
         vec3 bottom=mix(vec3(.50,.46,.33),vec3(.32,.35,.25),tile==12?.76:.18);
         vec3 body=mix(vec3(.045,.23,.23),bottom,transmission);
         vec3 reflected=reflect(-view,wn);
         vec3 sky=mix(vec3(.28,.47,.68),vec3(.74,.80,.82),exp(-3.*max(reflected.y,0.)));
-        float fresnel=.025+.975*pow(1.-max(0.,dot(view,wn)),5.);
+        float fresnel=.025+.975*pow(1.-clamp(dot(view,wn),0.,1.),5.);
         lit=mix(body*(.60+.40*shadow),sky,fresnel);
         float gloss=mix(110.,28.,smoothstep(32.,200.,horizontal));
-        lit+=vec3(1.,.90,.70)*(lip?.08:1.)*(gloss/160.)*pow(max(0.,dot(reflected,Sun)),gloss)*shadow*strength;
-        float flecks=mix(foamCells(st),foamCells(st2),blend);
+        lit+=vec3(1.,.90,.70)*(lip?.08:1.)*(gloss/160.)*pow(clamp(dot(reflected,Sun),0.,1.),gloss)*shadow*strength;
+        float flecks=pattern.z;
         float foam=waterProfile.w*smoothstep(.24,.85,speed)*flecks
-                   *(1.-smoothstep(.08,.48,length(fwidth(pos.xz))));
+                   *(1.-smoothstep(.08,.48,footprint));
         lit=mix(lit,vec3(.74,.80,.76)*(.7+.3*shadow),foam*.68);
     }
     if(tile==11){

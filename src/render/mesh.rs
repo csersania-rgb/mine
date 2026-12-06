@@ -119,7 +119,8 @@ fn water_corner(
     let mut depth = 0.;
     let mut flow = Vec2::ZERO;
     let mut obstacle = false;
-    let mut drop_edge = false;
+    let mut lowest = i32::MAX;
+    let mut highest = i32::MIN;
     let mut height = 0.;
     let mut count = 0;
     for dx in [-1, 0] {
@@ -131,22 +132,31 @@ fn water_corner(
                     block,
                     Block::Sand | Block::Clay | Block::Silt | Block::Grass | Block::Dirt
                 );
-            if !block.liquid() {
-                drop_edge |= block == Block::Air && world.get(p - IVec3::Y).liquid();
+            // Find the exposed surface touching this vertex, from either
+            // terrace. A solid bank or an overhang separates water layers.
+            let p = if (block.liquid() || block.full_cube()) && world.get(p + IVec3::Y).liquid() {
+                p + IVec3::Y
+            } else if block == Block::Air && world.get(p - IVec3::Y).liquid() {
+                p - IVec3::Y
+            } else if block.liquid() {
+                p
+            } else {
                 continue;
-            }
+            };
             if world.get(p + IVec3::Y).liquid() {
                 continue;
             }
+            highest = highest.max(p.y);
+            lowest = lowest.min(p.y);
             let (d, velocity) = *profiles.entry(p).or_insert_with(|| world.water_profile(p));
             depth += d;
             flow += velocity;
-            height += f32::from(world.water_level(p)) * (0.875 / 8.);
+            height += (p.y - corner.y) as f32 + f32::from(world.water_level(p)) * (0.875 / 8.);
             count += 1;
         }
     }
     let n = count.max(1) as f32;
-    let foam = (if drop_edge {
+    let foam = (if highest > lowest {
         1.
     } else if obstacle {
         0.6
@@ -226,6 +236,14 @@ pub(super) fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) 
                             && matches!(block, Block::Leaves | Block::OakLeaves))))
                 || (block.liquid() && (adjacent.liquid() || normal == IVec3::NEG_Y))
             {
+                continue;
+            }
+            if water_surface
+                && normal.y == 0
+                && adjacent == Block::Air
+                && world.get(outside - IVec3::Y).liquid()
+            {
+                // The tops now meet at the same edge, with no vertical curtain.
                 continue;
             }
             if batch.vertices.len() >= 8000 {
@@ -653,11 +671,19 @@ mod tests {
     use crate::world::Landscape;
 
     #[test]
-    fn water_drop_faces_share_both_surface_edges_at_chunk_border() {
+    fn water_drop_is_one_continuous_ramp_at_chunk_border() {
         let mut w = World::new(crate::world::Landscape::Classic, 42, Default::default());
         w.load_neighbours(ivec2(1, 1));
         for z in 22..=26 {
-            w.edit(ivec3(15, 50, z), Block::FreshWater);
+            // Both a deep pool and water only one cell deep over a stone step.
+            w.edit(
+                ivec3(15, 50, z),
+                if z < 24 {
+                    Block::Stone
+                } else {
+                    Block::FreshWater
+                },
+            );
             w.edit(ivec3(15, 51, z), Block::FreshWater);
             w.edit(ivec3(16, 50, z), Block::FreshWater);
         }
@@ -669,7 +695,12 @@ mod tests {
                 .flat_map(|m| &m.vertices)
                 .any(|v| v.position == vec3(16., y, 24.) && v.normal.w == 1.)
         };
-        assert!(edge(&high, 51.875) && edge(&high, 50.875) && edge(&low, 50.875));
+        assert!(edge(&high, 51.375) && edge(&low, 51.375));
+        assert!(!edge(&high, 51.875) && !edge(&low, 50.875));
+        for x in [15, 16] {
+            let p = ivec3(x, if x == 15 { 51 } else { 50 }, 24);
+            assert!(w.water_profile(p).1.x > 0.99);
+        }
     }
 
     #[test]

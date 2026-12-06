@@ -439,7 +439,12 @@ impl World {
         for side in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
             let q = p + side;
             let other = self.water_level(q);
-            let gradient = if other > 0 {
+            let gradient = if (other > 0 || self.get(q).full_cube())
+                && self.get(q + IVec3::Y).liquid()
+                && !self.get(p + IVec3::Y).liquid()
+            {
+                -8
+            } else if other > 0 {
                 i16::from(level) - i16::from(other)
             } else if self.get(q) == Block::Air && self.get(q - IVec3::Y).liquid() {
                 8
@@ -449,7 +454,13 @@ impl World {
             descent += side.xz().as_vec2() * f32::from(gradient);
         }
         if descent.length_squared() > 0. {
-            flow = descent.normalize();
+            let down = descent.normalize();
+            // Keep both banks of a diagonal rapid moving along the same channel.
+            flow = if flow.dot(down) > 0. {
+                (flow + down * 0.5).normalize()
+            } else {
+                down
+            };
         } else if self.flow_levels.contains_key(&self.index(p)) {
             flow = Vec2::ZERO;
         }

@@ -17,6 +17,14 @@ varying lowp vec4 tint;
 varying highp vec3 pos;
 varying lowp float stream;
 varying mediump vec3 waterProfile;
+float waterNoise(vec2 p){
+    vec2 f=fract(p);
+    f=f*f*(3.-2.*f);
+    vec2 cell=floor(p);
+    vec4 corners=vec4(cell.x+cell.y*57.)+vec4(0.,1.,57.,58.);
+    vec4 n=fract(sin(mod(corners,256.))*4375.8);
+    return mix(mix(n.x,n.y,f.x),mix(n.z,n.w,f.x),f.y);
+}
 void main() {
     float dist = length(pos - Eye);
     vec4 sampleColor=texture2D(Texture,uv);
@@ -31,9 +39,8 @@ void main() {
         vec2 flow=length(waterProfile.xy)>.01?waterProfile.xy:vec2(.09,.045);
         vec2 a=pos.xz-flow*(4.*phase), b=pos.xz-flow*(4.*fract(phase+.5));
         float w=abs(phase*2.-1.);
-        float riffle=mix(sin(dot(a,vec2(1.45,.83))),sin(dot(b,vec2(1.45,.83))),w);
-        float broken=mix(sin(dot(a,vec2(-1.02,2.14))),sin(dot(b,vec2(-1.02,2.14))),w);
-        float reflection = smoothstep(0.60, 0.96, riffle)*smoothstep(-0.1, 0.8, broken);
+        float ripple=mix(waterNoise(a*2.5),waterNoise(b*2.5),smoothstep(0.,1.,w));
+        float reflection=smoothstep(.36,.85,ripple)*(1.+waterProfile.z);
         col = vec3(.23,.44,.43) + vec3(0.04,0.055,0.05) * reflection * (1.0-smoothstep(12.0,58.0,dist));
     }
     if(all(greaterThan(shadowCoord,vec3(0.002))) && all(lessThan(shadowCoord,vec3(0.998)))) {

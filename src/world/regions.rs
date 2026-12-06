@@ -384,14 +384,15 @@ impl Column {
             // The stage follows the coastal gradient. Choose the downhill tangent.
             let direction = basis * tangent.normalize();
             let stage_at = |offset: Vec2| {
-                let r = q + offset;
-                let w = p.as_vec2() + basis * offset;
+                // Evaluate the gradient on the centreline, shared by both banks.
+                let r = vec2(c.bend() + c.index as f32 * CHANNEL_SPACING, q.y) + offset;
+                let w = p.as_vec2() + basis * (r - q);
                 750. * (r.y / 8300.).cos()
                     + 380. * (r.x / 5400.).sin()
                     + (noise(seed ^ 280, w.x / 2300., w.y / 2300.) - 0.5) * 890.
                     + (noise(seed ^ 48, w.x / 335., w.y / 335.) - 0.5) * 106.
             };
-            let delta = tangent.normalize() * 8.;
+            let delta = tangent.normalize() * 24.;
             if stage_at(delta) > stage_at(-delta) {
                 -direction
             } else {

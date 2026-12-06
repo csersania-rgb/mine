@@ -1,8 +1,8 @@
 #version 430 core
 layout(std430,binding=0) readonly buffer Vertices {uint packedWords[];};
 uniform vec3 Eye; uniform mat4 VP; uniform vec3 Origin;
-out vec2 groundNormalXZ; out vec4 waterProfile;
-out vec3 local; out vec2 uv; out vec4 tint;
+centroid out vec2 groundNormalXZ; centroid out vec4 waterProfile;
+out vec3 local; out vec2 uv; centroid out vec4 tint;
 flat out uint edges; flat out int rotation;flat out int tile; flat out int face;
 void main(){
     int v=gl_VertexID*6;

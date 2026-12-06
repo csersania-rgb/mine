@@ -97,7 +97,7 @@ void main(){
  for(int i=0;i<8;i++){
     vec2 a=vec2(cos(i*.7854),sin(i*.7854));vec2 at=uv+a*pixel*radius;
     if(radius>.2){ float w=step(dist*.72,length(point(at)-Eye))+.01;vec4 tap=texture(Scene,at);blur+=tap.rgb*w;weights+=w*tap.a; }
-    bloom+=max(texture(Scene,uv+a*pixel*3.).rgb-.84,0.);
+    bloom+=clamp(texture(Scene,uv+a*pixel*3.).rgb-.84,0.,4.);
  }
  if(weights>0.)base=mix(base,blur/weights,smoothstep(.2,1.4,radius));
  base+=bloom*.035;

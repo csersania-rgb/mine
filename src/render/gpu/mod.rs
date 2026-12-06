@@ -511,6 +511,7 @@ impl Pipeline {
             gl::Clear(gl::DEPTH_BUFFER_BIT | gl::COLOR_BUFFER_BIT);
             self.materials.albedo.bind(4, gl::TEXTURE_2D_ARRAY);
             gl::Enable(gl::DEPTH_TEST);
+            self.cloud_noise.bind(11, gl::TEXTURE_3D);
             self.world.use_program();
             self.world.f(c"TreeRange", tree_range);
             self.world.mat(c"Light", light);
@@ -564,7 +565,6 @@ impl Pipeline {
             }
             mark(Mark::Clouds);
             f.scene.depth.as_ref().unwrap().bind(5, gl::TEXTURE_2D);
-            self.cloud_noise.bind(11, gl::TEXTURE_3D);
             f.clouds.bind();
             self.sky.use_program();
             self.sky.v3(c"Origin", origin);
