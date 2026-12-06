@@ -12,7 +12,7 @@ void main(){
     uv=vec2(tex&65535u,tex>>16)/16.;
     tile=int((word>>16)&255u);face=int((word>>24)&15u);rotation=int((word>>28)&3u);edges=packedWords[v+5];
     waterProfile=vec4(3.,0.,0.,0.);
-    if((tile==9 || tile==12) && face>=1 && face<=6){
+    if((tile==9 || tile==12) && face!=8){
         if(edges!=0u)waterProfile=vec4(float(edges&255u)/8.,(vec2((edges>>8)&255u,(edges>>16)&255u)-128.)/126.,float(edges>>24)/255.);
         edges=0u;
     }
@@ -37,5 +37,7 @@ void main(){
         raster+=pad*(U[face-1]*(corner==1 || corner==2?1.:-1.)+V[face-1]*(corner>=2?1.:-1.));
     }
     gl_Position=VP*vec4(raster,1);
+    // Stitch faces fill only uncovered pixels when they meet a native bank.
+    if(face>=9 && face<=12 || face==15)gl_Position.z+=gl_Position.w*0.00000048;
 
 }

@@ -6,7 +6,8 @@ in vec3 local;flat in int face; flat in int rotation;
 uniform vec3 Eye,Origin; uniform float TerrainRange,Near;uniform int Cutout;
 uniform float TreeRange;
 bool nativeAt(vec2 p){
-    ivec2 chunk=ivec2(floor(p/16.));
+    vec2 base=floor(Origin.xz/16.);
+    ivec2 chunk=ivec2(base)+ivec2(floor((p+(Origin.xz-base*16.))/16.));
     vec2 center=vec2(chunk)*16.+8.;
     float ready=texelFetch(Ready,chunk&63,0).r;
     float radius=face==14 && ready>.9?min(Near,TreeRange):Near;
@@ -23,7 +24,7 @@ bool hidePatch(vec2 p){
 }
 void main(){
  // Vertical skirts and seam fillers close the visible mesh only.
- if(face==15 || (face>=9 && face<=12) || hidePatch(local.xz+Origin.xz))discard;
+ if(face==15 || (face>=9 && face<=12) || hidePatch(local.xz))discard;
  if(tile==56 && texture(Albedo,vec3(uv,tile)).a<.42)discard;
  if(Cutout!=0 && (tile==7||tile==55)){
     vec2 rotated=uv;

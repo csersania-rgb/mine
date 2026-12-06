@@ -75,7 +75,7 @@ pub fn terrain(meshes: &[Mesh]) -> Vec<Vertex> {
                 v
             });
             output.extend(verts);
-            if axis == 0 {
+            if axis == 0 || (axis == 1 && matches!(tile, 9 | 12)) {
                 output.extend([verts[3], verts[2], verts[1], verts[0]]);
             }
         }

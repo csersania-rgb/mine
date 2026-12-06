@@ -269,7 +269,13 @@ fn shoreline_triangle(
                 hi = t
             }
         }
-        points[a].lerp(points[other], (lo + hi) * 0.5)
+        let mut shore = points[a].lerp(points[other], (lo + hi) * 0.5);
+        // Axis-aligned grid edges also belong to the adjoining patch and
+        // native transition strip. Keep all their subdivisions collinear.
+        if points[a].x != points[other].x && points[a].z != points[other].z {
+            shore.y = points[if wet(tiles[a]) { a } else { other }].y;
+        }
+        shore
     };
     let (ab, ac) = (cut(b), cut(c));
     quad([points[a], ab, ac, ac], tiles[a], face);
@@ -308,7 +314,7 @@ fn patch(world: &World, x: i32, z: i32, span: i32, edges: u8) -> ChunkMesh {
             (
                 vec3(
                     p.x as f32,
-                    h as f32 + if b.liquid() { 0.88 } else { 1. },
+                    h as f32 + if b.liquid() { 0.875 } else { 1. },
                     p.y as f32,
                 ),
                 b.tile(1) as u8,
@@ -317,13 +323,28 @@ fn patch(world: &World, x: i32, z: i32, span: i32, edges: u8) -> ChunkMesh {
             )
         })
         .collect();
+    let water_profiles: Vec<u32> = samples
+        .iter()
+        .map(|(p, tile, _, _)| {
+            if !wet(*tile) {
+                return 0;
+            }
+            let (depth, flow) = world.overview_water_profile(p.xz().as_ivec2());
+            u32::from_le_bytes([
+                (depth * 8.).clamp(1., 255.) as u8,
+                (128. + 126. * flow.x) as u8,
+                (128. + 126. * flow.y) as u8,
+                0,
+            ])
+        })
+        .collect();
     // Central differences cross patch borders as well as interior grid edges.
     let height = |i: i32, j: i32| {
         if (0..row).contains(&i) && (0..row).contains(&j) {
             samples[(j * row + i) as usize].0.y
         } else {
             let (h, b) = world.overview(ivec2(x + i * step, z + j * step));
-            h as f32 + if b.liquid() { 0.88 } else { 1. }
+            h as f32 + if b.liquid() { 0.875 } else { 1. }
         }
     };
     let mut normals: Vec<_> = (0..row * row)
@@ -333,7 +354,7 @@ fn patch(world: &World, x: i32, z: i32, span: i32, edges: u8) -> ChunkMesh {
                 let p = ivec2(x + i * step, z + j * step);
                 let h = |d| {
                     let (y, b) = world.overview(p + d);
-                    y as f32 + if b.liquid() { 0.88 } else { 1. }
+                    y as f32 + if b.liquid() { 0.875 } else { 1. }
                 };
                 return vec3(
                     h(-IVec2::X * 2) - h(IVec2::X * 2),
@@ -434,7 +455,9 @@ fn patch(world: &World, x: i32, z: i32, span: i32, edges: u8) -> ChunkMesh {
                 &mut packed
             };
             let mut vertex = Vertex::new(p, tile, face, uv * repeat, tint);
-            if matches!(face, 7 | 13) {
+            if matches!(face, 7 | 13) && wet(tile) {
+                vertex.0[5] = water_profiles[(j * row + i) as usize];
+            } else if matches!(face, 7 | 13) {
                 let normal = normals[(j * row + i) as usize];
                 let encode = |n: f32| ((n * 0.5 + 0.5) * 65535.).round() as u32;
                 vertex.0[5] = encode(normal.x) | (encode(normal.z) << 16);
@@ -476,7 +499,7 @@ fn patch(world: &World, x: i32, z: i32, span: i32, edges: u8) -> ChunkMesh {
                 let (level, block) = world.overview(anchor);
                 let center = vec3(
                     anchor.x as f32,
-                    level as f32 + if block.liquid() { 0.88 } else { 1. },
+                    level as f32 + if block.liquid() { 0.875 } else { 1. },
                     anchor.y as f32,
                 );
                 if mixed || block.liquid() {
@@ -552,20 +575,27 @@ fn patch(world: &World, x: i32, z: i32, span: i32, edges: u8) -> ChunkMesh {
                         let left = a.lerp(b, start as f32 / step as f32);
                         let right = a.lerp(b, end as f32 / step as f32);
                         let (level, mat) = current;
-                        let top = level as f32 + if mat.liquid() { 0.88 } else { 1. };
+                        let top = level as f32 + if mat.liquid() { 0.875 } else { 1. };
                         if (left.y - top).abs().max((right.y - top).abs()) > 0.025 {
-                            let strip = [
-                                left,
-                                right,
-                                vec3(right.x, top, right.z),
-                                vec3(left.x, top, left.z),
-                            ];
-                            quad(strip, mat.tile(1) as u8, 9 + edge as u8);
-                            quad(
-                                [strip[3], strip[2], strip[1], strip[0]],
-                                mat.tile(1) as u8,
-                                9 + edge as u8,
-                            );
+                            let mut emit = |l: Vec3, r: Vec3| {
+                                let strip = [l, r, vec3(r.x, top, r.z), vec3(l.x, top, l.z)];
+                                quad(strip, mat.tile(1) as u8, 9 + edge as u8);
+                                quad(
+                                    [strip[3], strip[2], strip[1], strip[0]],
+                                    mat.tile(1) as u8,
+                                    9 + edge as u8,
+                                );
+                            };
+                            if (left.y - top) * (right.y - top) < 0. {
+                                // Split where the sloped edge crosses the native surface.
+                                let mut crossing =
+                                    left.lerp(right, (top - left.y) / (right.y - left.y));
+                                crossing.y = top;
+                                emit(left, crossing);
+                                emit(crossing, right);
+                            } else {
+                                emit(left, right);
+                            }
                         }
                         start = end;
                         if let Some(next) = next {
@@ -577,7 +607,18 @@ fn patch(world: &World, x: i32, z: i32, span: i32, edges: u8) -> ChunkMesh {
                     let a = points[edge];
                     let b = points[(edge + 1) % 4];
                     let drop = Vec3::Y * step as f32 * 2.;
-                    quad([b, a, a - drop, b - drop], samples[k as usize].1, 15);
+                    let bank = tiles[edge];
+                    if !(wet(bank) && wet(tiles[(edge + 1) % 4]) && a.y == b.y) {
+                        quad(
+                            [b, a, a - drop, b - drop],
+                            if wet(bank) {
+                                Block::Silt.tile(1) as u8
+                            } else {
+                                bank
+                            },
+                            15,
+                        );
+                    }
                 }
             }
         }

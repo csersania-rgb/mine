@@ -165,15 +165,17 @@ impl Renderer {
         let local_eye = eye - origin;
         let focus = avatar.map_or(local_eye, |a| a.feet - origin + Vec3::Y);
         let sun = light_direction(world.light_time());
+        let shadow_range = settings.shadow_distance as f32;
+        let light_depth = shadow_range.max(220.) * 2.;
         let light = Camera3D {
-            position: focus + sun * 220.,
+            position: focus + sun * light_depth,
             target: focus,
             up: Vec3::Y,
             aspect: Some(1.),
-            fovy: 155.,
+            fovy: shadow_range * 2.,
             projection: macroquad::camera::Projection::Orthographics,
             z_near: 0.1,
-            z_far: 440.,
+            z_far: light_depth * 2.,
             render_target: Some(self.shadow.clone()),
             ..Default::default()
         };
@@ -181,7 +183,12 @@ impl Renderer {
         clear_background(WHITE);
         self.caster.set_uniform("Origin", origin);
         gl_use_material(&self.caster);
-        terrain.draw(eye, origin, light.matrix(), distance.min(260.));
+        terrain.draw(
+            eye,
+            origin,
+            light.matrix(),
+            distance.min(shadow_range * 2.6),
+        );
         if let Some(a) = avatar {
             draw_mesh(&a.items);
             draw_mesh(&a.legs);

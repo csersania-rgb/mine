@@ -26,6 +26,17 @@ fn fork_x(seed: u32, z: f32) -> f32 {
         + upstream * 0.46
         + smooth(0.0, 72.0, upstream) * 20.0 * (noise(seed ^ 613, z / 53.0, 1.0) - 0.5)
 }
+pub(super) fn current(seed: u32, p: IVec2) -> Vec2 {
+    let z = p.y as f32;
+    let channel = if (FORK_SOURCE..CONFLUENCE).contains(&z)
+        && (p.x as f32 - fork_x(seed, z)).abs() < (p.x as f32 - channel_x(seed, z)).abs()
+    {
+        fork_x
+    } else {
+        channel_x
+    };
+    vec2(channel(seed, z + 1.) - channel(seed, z - 1.), 2.).normalize()
+}
 pub(super) fn start(seed: u32) -> IVec2 {
     let z = 853;
     ivec2(channel_x(seed, z as f32).round() as i32 - 11, z)

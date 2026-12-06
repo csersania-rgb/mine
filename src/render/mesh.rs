@@ -111,43 +111,55 @@ fn grass(batch: &mut Mesh, cell: IVec3, biome: Biome, style: u8, undergrowth: bo
     }
 }
 // Adjacent surface cells share each corner, including across chunk borders.
-fn water_corner(world: &World, corner: IVec3) -> (f32, u32) {
+fn water_corner(
+    world: &World,
+    corner: IVec3,
+    profiles: &mut HashMap<IVec3, (f32, Vec2)>,
+) -> (f32, u32) {
     let mut depth = 0.;
     let mut flow = Vec2::ZERO;
-    let mut foam = false;
-    let mut sum = 0;
+    let mut obstacle = false;
+    let mut drop_edge = false;
+    let mut height = 0.;
     let mut count = 0;
     for dx in [-1, 0] {
         for dz in [-1, 0] {
-            let column = corner + ivec3(dx, 0, dz);
-            let bank = world.get(column);
-            foam |= bank.full_cube()
+            let p = corner + ivec3(dx, 0, dz);
+            let block = world.get(p);
+            obstacle |= block.full_cube()
                 && !matches!(
-                    bank,
+                    block,
                     Block::Sand | Block::Clay | Block::Silt | Block::Grass | Block::Dirt
                 );
-            for dy in (-1..=1).rev() {
-                let p = column + IVec3::Y * dy;
-                if world.get(p).liquid() && !world.get(p + IVec3::Y).liquid() {
-                    let (d, velocity) = world.water_profile(p);
-                    depth += d;
-                    flow += velocity;
-                    foam |= dy < 0 && velocity.length_squared() > 0.1;
-                    sum += dy;
-                    count += 1;
-                    break;
-                }
+            if !block.liquid() {
+                drop_edge |= block == Block::Air && world.get(p - IVec3::Y).liquid();
+                continue;
             }
+            if world.get(p + IVec3::Y).liquid() {
+                continue;
+            }
+            let (d, velocity) = *profiles.entry(p).or_insert_with(|| world.water_profile(p));
+            depth += d;
+            flow += velocity;
+            height += f32::from(world.water_level(p)) * (0.875 / 8.);
+            count += 1;
         }
     }
     let n = count.max(1) as f32;
+    let foam = (if drop_edge {
+        1.
+    } else if obstacle {
+        0.6
+    } else {
+        0.
+    }) * (flow.length() / n).min(1.);
     let packed = u32::from_le_bytes([
         (8. * depth / n).min(255.) as u8,
         (128. + 126. * flow.x / n) as u8,
         (128. + 126. * flow.y / n) as u8,
-        if foam { 255 } else { 0 },
+        (foam * 255.) as u8,
     ]);
-    (corner.y as f32 + 0.88 + sum as f32 / n, packed)
+    (corner.y as f32 + height / n, packed)
 }
 pub(super) fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) -> ChunkMesh {
     let empty = || Mesh {
@@ -158,6 +170,7 @@ pub(super) fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) 
     let mut batch = empty();
     let mut meshes = Vec::new();
     let mut water_vertices = HashMap::new();
+    let mut water_profiles = HashMap::new();
     let mut low = f32::INFINITY;
     let mut high = f32::NEG_INFINITY;
     let generated_trees = world.generated_trees(ivec2(cx, cz));
@@ -291,14 +304,22 @@ pub(super) fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) 
                     position = lo + (hi - lo) * corner.as_vec3();
                 }
                 let mut attributes = neighbours;
-                if water_surface {
-                    let key = cell + ivec3(corner.x, 0, corner.z);
-                    let (height, profile) = *water_vertices
-                        .entry(key)
-                        .or_insert_with(|| water_corner(world, key));
-                    attributes = profile;
-                    if corner.y == 1 {
-                        position.y = height;
+                if block.liquid() {
+                    let mut key = cell + ivec3(corner.x, 0, corner.z);
+                    // Join the foot of a drop to the actual lower water surface.
+                    let lower =
+                        normal.y == 0 && corner.y == 0 && world.get(outside - IVec3::Y).liquid();
+                    if lower {
+                        key.y -= 1;
+                    }
+                    if lower || water_surface {
+                        let (height, profile) = *water_vertices
+                            .entry(key)
+                            .or_insert_with(|| water_corner(world, key, &mut water_profiles));
+                        attributes = profile;
+                        if lower || corner.y == 1 {
+                            position.y = height;
+                        }
                     }
                 }
                 let tint = textures::climate_tint(tile, climate);
@@ -321,12 +342,28 @@ pub(super) fn build(world: &World, cx: i32, cz: i32, atlas: Option<&Texture2D>) 
                     vertex.normal.y += 64.;
                 }
                 vertex.normal.z = f32::from_bits(attributes);
-                vertex.normal.w = f32::from(block == Block::FreshWater);
+                if block.liquid() && !super::gpu::active() {
+                    let [_, x, z, foam] = attributes.to_le_bytes();
+                    vertex.normal = vec4(
+                        (f32::from(x) - 128.) / 126.,
+                        (f32::from(z) - 128.) / 126.,
+                        f32::from(foam) / 255.,
+                        1.,
+                    );
+                    if attributes == 0 {
+                        vertex.normal = vec4(0., 0., 0., 1.);
+                    }
+                }
                 batch.vertices.push(vertex);
             }
             batch
                 .indices
                 .extend([index, index + 2, index + 1, index, index + 3, index + 2]);
+            if water_surface && face == 0 && !super::gpu::active() {
+                batch
+                    .indices
+                    .extend([index, index + 1, index + 2, index, index + 2, index + 3]);
+            }
         }
     }
     if !batch.indices.is_empty() {
@@ -533,6 +570,37 @@ impl Terrain {
             self.horizon.tiles.len()
         )
     }
+    pub fn water_changed(&mut self, world: &World, cells: &[IVec3], atlas: &Texture2D) {
+        use std::collections::BTreeSet;
+        let mut touched = BTreeSet::new();
+        let mut neighbours = BTreeSet::new();
+        for p in cells {
+            touched.insert((p.x / CHUNK, p.z / CHUNK));
+            for z in (p.z - 1).div_euclid(CHUNK)..=(p.z + 1) / CHUNK {
+                for x in (p.x - 1).div_euclid(CHUNK)..=(p.x + 1) / CHUNK {
+                    neighbours.insert((x, z));
+                }
+            }
+        }
+        self.edit_revision = super::packed::serial();
+        for (x, z) in touched {
+            self.horizon.edited(ivec2(x, z));
+        }
+        for (x, z) in neighbours {
+            let k = ivec2(x, z);
+            if !self.meshes.contains_key(&k) {
+                continue;
+            }
+            if super::gpu::active() {
+                if self.stale.insert(k) {
+                    self.pending.push(k);
+                }
+            } else {
+                self.meshes.insert(k, build(world, x, z, Some(atlas)));
+                self.revision = super::packed::serial();
+            }
+        }
+    }
     pub fn rebuild(&mut self, world: &World, p: IVec3, atlas: &Texture2D) {
         self.edit_revision = super::packed::serial();
         self.revision = super::packed::serial();
@@ -583,6 +651,26 @@ impl Terrain {
 mod tests {
     use super::*;
     use crate::world::Landscape;
+
+    #[test]
+    fn water_drop_faces_share_both_surface_edges_at_chunk_border() {
+        let mut w = World::new(crate::world::Landscape::Classic, 42, Default::default());
+        w.load_neighbours(ivec2(1, 1));
+        for z in 22..=26 {
+            w.edit(ivec3(15, 50, z), Block::FreshWater);
+            w.edit(ivec3(15, 51, z), Block::FreshWater);
+            w.edit(ivec3(16, 50, z), Block::FreshWater);
+        }
+        let high = build(&w, 0, 1, None);
+        let low = build(&w, 1, 1, None);
+        let edge = |mesh: &ChunkMesh, y: f32| {
+            mesh.batches
+                .iter()
+                .flat_map(|m| &m.vertices)
+                .any(|v| v.position == vec3(16., y, 24.) && v.normal.w == 1.)
+        };
+        assert!(edge(&high, 51.875) && edge(&high, 50.875) && edge(&low, 50.875));
+    }
 
     #[test]
     fn removed_grass_stays_absent_in_worker_mesh_after_reload() {

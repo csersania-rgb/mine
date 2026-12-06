@@ -16,6 +16,7 @@ varying highp vec2 uv;
 varying lowp vec4 tint;
 varying highp vec3 pos;
 varying lowp float stream;
+varying mediump vec3 waterProfile;
 void main() {
     float dist = length(pos - Eye);
     vec4 sampleColor=texture2D(Texture,uv);
@@ -26,8 +27,12 @@ void main() {
     vec3 texel=mix(filtered.rgb,sampleColor.rgb,sampleColor.a);
     vec3 col = mix(texel, filtered.rgb, smoothstep(16.0, 70.0, dist)*0.90) * tint.rgb;
     if (stream > 0.0) {
-        float riffle = sin(pos.z*4.7 + sin(pos.x*2.4) - RiverTime*2.6);
-        float broken = sin(pos.x*2.9 - pos.z*1.3 + RiverTime*0.6);
+        float phase=fract(RiverTime*.25);
+        vec2 flow=length(waterProfile.xy)>.01?waterProfile.xy:vec2(.09,.045);
+        vec2 a=pos.xz-flow*(4.*phase), b=pos.xz-flow*(4.*fract(phase+.5));
+        float w=abs(phase*2.-1.);
+        float riffle=mix(sin(dot(a,vec2(1.45,.83))),sin(dot(b,vec2(1.45,.83))),w);
+        float broken=mix(sin(dot(a,vec2(-1.02,2.14))),sin(dot(b,vec2(-1.02,2.14))),w);
         float reflection = smoothstep(0.60, 0.96, riffle)*smoothstep(-0.1, 0.8, broken);
         col = vec3(.23,.44,.43) + vec3(0.04,0.055,0.05) * reflection * (1.0-smoothstep(12.0,58.0,dist));
     }

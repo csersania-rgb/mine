@@ -1,4 +1,5 @@
 use std::sync::Arc;
+mod fluids;
 mod generator;
 mod geology;
 mod legacy;
@@ -26,12 +27,16 @@ pub enum Landscape {
     MainlandV4,
     MainlandV5,
     MainlandV6,
+    MainlandV7,
     Mainland,
 }
 
 impl Landscape {
     pub(super) fn revised_biomes(self) -> bool {
-        matches!(self, Self::MainlandV5 | Self::MainlandV6 | Self::Mainland)
+        matches!(
+            self,
+            Self::MainlandV5 | Self::MainlandV6 | Self::MainlandV7 | Self::Mainland
+        )
     }
     pub fn size(self) -> i32 {
         match self {
@@ -41,6 +46,7 @@ impl Landscape {
             | Self::MainlandV4
             | Self::MainlandV5
             | Self::MainlandV6
+            | Self::MainlandV7
             | Self::Mainland => 128_000,
         }
     }
@@ -51,6 +57,7 @@ impl Landscape {
                 | Self::MainlandV4
                 | Self::MainlandV5
                 | Self::MainlandV6
+                | Self::MainlandV7
                 | Self::Mainland
         ) {
             -512
@@ -65,6 +72,7 @@ impl Landscape {
                 | Self::MainlandV4
                 | Self::MainlandV5
                 | Self::MainlandV6
+                | Self::MainlandV7
                 | Self::Mainland
         ) {
             1536
@@ -123,6 +131,8 @@ pub struct World {
     pub near: i32,
     chunks: HashMap<IVec2, Arc<Resident>>,
     pub edits: Edits,
+    pub flow_levels: Arc<BTreeMap<u64, u8>>,
+    water_queue: fluids::WaterQueue,
 }
 impl World {
     pub fn seed(&self) -> u32 {
@@ -138,6 +148,8 @@ impl World {
             detailed_leaves: true,
             facing: Arc::default(),
             chunks: HashMap::new(),
+            flow_levels: Default::default(),
+            water_queue: Default::default(),
             edits,
         }
     }
@@ -173,6 +185,7 @@ impl World {
             | Landscape::MainlandV5
             | Landscape::MainlandV6
             | Landscape::MainlandV4
+            | Landscape::MainlandV7
             | Landscape::Mainland => {
                 Resident::Region(regions::Region::new(self.seed, key, self.landscape))
             }
@@ -199,6 +212,7 @@ impl World {
                     self.landscape.bottom() + (off % self.stride()) as i32,
                     z,
                 );
+                self.water_queue.wake(p);
                 match &mut chunk {
                     Resident::Old(c) => c.put(p, block),
                     Resident::Region(c) => {
@@ -208,6 +222,7 @@ impl World {
             }
         }
         self.chunks.insert(key, Arc::new(chunk));
+        self.water_queue.loaded(key);
     }
     pub fn load_neighbours(&mut self, key: IVec2) {
         for z in -1..=1 {
@@ -249,6 +264,7 @@ impl World {
                     .extend(self.edits.range(start..end).map(|(&k, &v)| (k, v)));
             }
         }
+        snapshot.flow_levels = self.flow_levels.clone();
         snapshot.facing = self.facing.clone();
         snapshot.detailed_leaves = self.detailed_leaves;
         snapshot
@@ -319,6 +335,7 @@ impl World {
                     Landscape::Continent
                         | Landscape::MainlandV5
                         | Landscape::MainlandV6
+                        | Landscape::MainlandV7
                         | Landscape::Mainland
                         | Landscape::MainlandV4
                 ))
@@ -334,6 +351,10 @@ impl World {
             None => return false,
         }
         let key = self.index(p);
+        self.water_queue.wake(p);
+        if self.flow_levels.contains_key(&key) {
+            Arc::make_mut(&mut self.flow_levels).remove(&key);
+        }
         if self.facing.contains_key(&key) {
             Arc::make_mut(&mut self.facing).remove(&key);
         }
@@ -375,6 +396,7 @@ impl World {
             Landscape::Continent
                 | Landscape::MainlandV5
                 | Landscape::MainlandV6
+                | Landscape::MainlandV7
                 | Landscape::Mainland
                 | Landscape::MainlandV4
         ) {
@@ -385,10 +407,53 @@ impl World {
     pub fn inland_water_hint(&self, p: IVec2, r: i32) -> Option<IVec2> {
         regions::inland_water_hint(self.seed, p, r, self.landscape)
     }
+    pub fn overview_water_profile(&self, p: IVec2) -> (f32, Vec2) {
+        if self.landscape.bottom() == 0 {
+            let flow = if self.landscape == Landscape::Watershed
+                && self.overview(p).1 == Block::FreshWater
+            {
+                generator::current(self.seed, p)
+            } else {
+                Vec2::ZERO
+            };
+            return (2., flow);
+        }
+        let c = self
+            .region(p)
+            .map(|r| r.column(p))
+            .unwrap_or_else(|| regions::Column::at(self.seed, p.x, p.y, self.landscape));
+        ((c.level - c.bed).max(1) as f32, c.flow(self.seed, p))
+    }
     pub fn water_profile(&self, p: IVec3) -> (f32, Vec2) {
         let region = self.region(p.xz());
         let column = region.map(|r| r.column(p.xz()));
-        let flow = column.map_or(Vec2::ZERO, |c| c.flow(self.seed, p.xz()));
+        let mut flow = match column {
+            Some(c) => c.flow(self.seed, p.xz()),
+            None if self.landscape == Landscape::Watershed && self.get(p) == Block::FreshWater => {
+                generator::current(self.seed, p.xz())
+            }
+            _ => Vec2::ZERO,
+        };
+        let level = self.water_level(p);
+        let mut descent = Vec2::ZERO;
+        for side in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
+            let q = p + side;
+            let other = self.water_level(q);
+            let gradient = if other > 0 {
+                i16::from(level) - i16::from(other)
+            } else if self.get(q) == Block::Air && self.get(q - IVec3::Y).liquid() {
+                8
+            } else {
+                0
+            };
+            descent += side.xz().as_vec2() * f32::from(gradient);
+        }
+        if descent.length_squared() > 0. {
+            flow = descent.normalize();
+        } else if self.flow_levels.contains_key(&self.index(p)) {
+            flow = Vec2::ZERO;
+        }
+
         if let Some(c) = column {
             if region.is_some_and(|r| r.edits.is_empty()) {
                 return ((c.level - c.bed).max(1) as f32, flow);
@@ -409,6 +474,7 @@ impl World {
             | Landscape::MainlandV5
             | Landscape::MainlandV6
             | Landscape::MainlandV4
+            | Landscape::MainlandV7
             | Landscape::Mainland => {
                 let c = self
                     .region(p)
@@ -453,6 +519,7 @@ impl World {
             | Landscape::MainlandV5
             | Landscape::MainlandV6
             | Landscape::MainlandV4
+            | Landscape::MainlandV7
             | Landscape::Mainland => regions::start_basis(self.seed),
             _ => Mat2::IDENTITY,
         }
@@ -465,6 +532,7 @@ impl World {
             | Landscape::MainlandV5
             | Landscape::MainlandV6
             | Landscape::MainlandV4
+            | Landscape::MainlandV7
             | Landscape::Mainland => regions::start(self.seed),
         }
     }

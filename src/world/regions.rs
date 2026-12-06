@@ -139,7 +139,21 @@ pub struct Column {
 impl Column {
     pub fn at(seed: u32, x: i32, z: i32, landscape: Landscape) -> Self {
         let mut column = Self::terrain(seed, x, z, landscape);
-        if matches!(landscape, Landscape::MainlandV6 | Landscape::Mainland) {
+        // Spread the top elevation into the neighbouring columns. Unlike
+        // snapping X/Z to a grid this preserves the slope between summits.
+        if landscape == Landscape::Mainland && column.bed > 96 && column.water == Block::Air {
+            for (dx, dz) in [(-1, 0), (0, -1), (-1, -1)] {
+                let h = Self::terrain(seed, x + dx, z + dz, landscape).bed;
+                if h >= 120 {
+                    column.bed = column.bed.max(h);
+                }
+            }
+            column.level = column.bed;
+        }
+        if matches!(
+            landscape,
+            Landscape::MainlandV6 | Landscape::MainlandV7 | Landscape::Mainland
+        ) {
             lakes::carve(seed, ivec2(x, z), &mut column);
         }
         column
@@ -616,6 +630,30 @@ mod tests {
         }
         eprintln!("volcanic plateau columns v6 / v7: {totals:?}");
         assert!(totals[1] > totals[0] / 5 && totals[1] < totals[0] / 2);
+    }
+
+    #[test]
+    fn high_mountain_caps_cover_their_four_columns() {
+        let seed = 41729;
+        let mut checked = 0;
+        for z in (0..128000).step_by(530) {
+            for x in (0..128000).step_by(478) {
+                let h = Column::terrain(seed, x, z, Landscape::Mainland).bed;
+                if h < 155 {
+                    continue;
+                }
+                for dz in 0..2 {
+                    for dx in 0..2 {
+                        assert!(Column::at(seed, x + dx, z + dz, Landscape::Mainland).bed >= h);
+                    }
+                }
+                checked += 1;
+                if checked == 30 {
+                    return;
+                }
+            }
+        }
+        panic!("too few highland samples: {checked}");
     }
 
     #[test]

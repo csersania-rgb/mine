@@ -10,7 +10,7 @@ flat in uint edges;flat in int rotation;
 uniform float Near,Day;uniform int Cutout;uniform vec3 Sun;
 uniform vec3 Origin,Eye,Grid,Hit;
 layout(binding=10) uniform sampler2DShadow MovingMap;uniform mat4 MovingLight;uniform mat4 Light,FarLight;layout(binding=8) uniform sampler2DShadow FarMap;
-uniform float Range,Clock;uniform int GI;
+uniform float Range,Clock,ShadowRange;uniform int GI;
 out vec4 color;
 #define sun Sun
 // A fixed tent kernel stays attached to the receiver as the sun moves.
@@ -47,10 +47,12 @@ vec2 nearVisibility(sampler2DShadow depth, mat4 projection, vec3 p, vec3 normal)
 }
 float horizonStrength(){ return smoothstep(.005,.085,Sun.y); }
 float sunlight(vec3 p,vec3 normal){
+    float fade=1.-smoothstep(ShadowRange*.85,ShadowRange,length((p-Eye).xz));
+    if(fade<=0.) return 1.;
     vec2 near=nearVisibility(ShadowMap,Light,p,normal);
-    if(near.y==0.) return near.x;
+    if(near.y==0.) return mix(1.,near.x,fade);
     float far=farVisibility(FarMap,FarLight,p,normal);
-    return near.x+near.y*far;
+    return mix(1.,near.x+near.y*far,fade);
 }
 vec4 cone(vec3 pos,vec3 direction){
     vec4 sum=vec4(0);float d=1.5;
@@ -64,7 +66,8 @@ vec4 cone(vec3 pos,vec3 direction){
 }
 uniform float TreeRange;
 bool nativeAt(vec2 p){
-    ivec2 chunk=ivec2(floor(p/16.));
+    vec2 base=floor(Origin.xz/16.);
+    ivec2 chunk=ivec2(base)+ivec2(floor((p+(Origin.xz-base*16.))/16.));
     vec2 center=vec2(chunk)*16.+8.;
     float ready=texelFetch(Ready,chunk&63,0).r;
     float radius=face==14 && ready>.9?min(Near,TreeRange):Near;
@@ -87,11 +90,20 @@ float turfSide(vec3 normal,vec3 view){
     float side=max(dot(normal.xz,view.xz),0.);
     return side/max(side+max(normal.y,0.)*max(view.y,.12),.001);
 }
+float foamCells(vec2 p){
+    p*=4.;
+    vec2 cell=floor(p), f=fract(p)-.5;
+    vec2 jitter=fract(sin(vec2(dot(cell,vec2(37.,19.)),dot(cell,vec2(13.,71.))))*4358.)-.5;
+    float radius=.10+.11*fract(jitter.x*5.);
+    float d=length(f-jitter*.44);
+    float aa=clamp(fwidth(d),.02,.12);
+    return 1.-smoothstep(radius-aa,radius+aa,d);
+}
 void main(){
     vec3 pos=local+Origin,view=normalize(Eye-local);float dist=length(local-Eye);
     float horizontal=length((local-Eye).xz);
     vec3 receiverNormal=normalize(cross(dFdx(local),dFdy(local)));
-    if(horizontal>Range || hidePatch(pos.xz))discard;
+    if(horizontal>Range || hidePatch(local.xz))discard;
     vec3 flatNormal=receiverNormal;
     if(face==7 || face==13) {
         flatNormal=normalize(vec3(groundNormalXZ.x,sqrt(max(1.-dot(groundNormalXZ,groundNormalXZ),.00001)),groundNormalXZ.y));
@@ -118,7 +130,7 @@ void main(){
     }
     vec4 texel=model?vec4(1):textureGrad(Albedo,coord,dx,dy);
     bool leaf=(tile==7 || tile==55);
-    if(texel.a<.45 && (!leaf || Cutout!=0))discard;
+    if(tile!=9 && tile!=12 && texel.a<.45 && (!leaf || Cutout!=0))discard;
     if(edges!=0u){
         vec2 f=clamp(uv,0.,1.);
         vec4 delta=vec4(f.x,1.-f.x,f.y,1.-f.y);
@@ -176,14 +188,25 @@ void main(){
     }
     if(water) {
         vec2 current=waterProfile.yz;
-        vec2 wind=vec2(.16,.08);
-        vec2 st=pos.xz-(wind+current*.85)*Clock;
-        vec2 bend=vec2(sin(st.y*.37+cos(st.x*.23)),cos(st.x*.49+sin(st.y*.27)));
-        vec2 phase=vec2(dot(st,vec2(.94,1.72)),dot(st,vec2(-2.82,1.6)))+bend*1.7;
-        float ripple=sin(phase.x)+.42*sin(phase.y);
-        vec2 slope=vec2(.043*cos(phase.x)-.025*cos(phase.y),.039*cos(phase.x)+.021*cos(phase.y));
-        slope*=1.-smoothstep(.35,2.5,max(fwidth(phase.x),fwidth(phase.y)));
-        vec3 wn=normalize(vec3(slope.x,1.,slope.y));
+        // Two fixed, periodic phases advect crests along the flow. Interpolating
+        // velocity times an ever-growing clock would stretch ripples at banks.
+        float speed=length(current);
+        vec2 k1=vec2(1.45,.83), k2=vec2(-1.02,2.14);
+        vec2 p1=pos.xz;
+        // Blend two bounded advection intervals so neighbouring flow directions
+        // remain continuous even after hours of play.
+        float cycle=fract(Clock*.25), phase2=fract(cycle+.5);
+        vec2 velocity=speed>.01?current:vec2(.09,.045);
+        vec2 st=p1-velocity*(4.*cycle);
+        vec2 st2=p1-velocity*(4.*phase2);
+        float blend=abs(2.*cycle-1.);
+        vec2 phase=vec2(dot(st,k1),dot(st,k2));
+        vec2 other=vec2(dot(st2,k1),dot(st2,k2));
+        vec2 slope=mix(.022*k1*cos(phase.x)+.011*k2*cos(phase.y),
+                       .022*k1*cos(other.x)+.011*k2*cos(other.y),blend);
+        slope*=1.-smoothstep(.25,2.,length(fwidth(pos.xz)));
+        bool lip=(face>=3 && face<=6) || (face>=9 && face<=12) || face==15;
+        vec3 wn=lip ? normalize(receiverNormal+vec3(slope.x,0.,slope.y)) : normalize(vec3(slope.x,1.,slope.y));
         float path=waterProfile.x/max(.28,dot(view,wn));
         vec3 transmission=exp(-vec3(.53,.23,.16)*path);
         vec3 bottom=mix(vec3(.50,.46,.33),vec3(.32,.35,.25),tile==12?.76:.18);
@@ -192,9 +215,12 @@ void main(){
         vec3 sky=mix(vec3(.28,.47,.68),vec3(.74,.80,.82),exp(-3.*max(reflected.y,0.)));
         float fresnel=.025+.975*pow(1.-max(0.,dot(view,wn)),5.);
         lit=mix(body*(.60+.40*shadow),sky,fresnel);
-        lit+=vec3(1.,.90,.70)*pow(max(0.,dot(reflected,Sun)),160.)*shadow*strength;
-        float foam=smoothstep(.24,.92,waterProfile.w)*smoothstep(.65,1.18,ripple)*(.22+.66*length(current));
-        lit=mix(lit,vec3(.82,.85,.79),foam);
+        float gloss=mix(110.,28.,smoothstep(32.,200.,horizontal));
+        lit+=vec3(1.,.90,.70)*(lip?.08:1.)*(gloss/160.)*pow(max(0.,dot(reflected,Sun)),gloss)*shadow*strength;
+        float flecks=mix(foamCells(st),foamCells(st2),blend);
+        float foam=waterProfile.w*smoothstep(.24,.85,speed)*flecks
+                   *(1.-smoothstep(.08,.48,length(fwidth(pos.xz))));
+        lit=mix(lit,vec3(.74,.80,.76)*(.7+.3*shadow),foam*.68);
     }
     if(tile==11){
         float band=texel.b-texel.r;

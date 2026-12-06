@@ -233,8 +233,8 @@ impl Pipeline {
         let effects = Effects::new()?;
         let mut vao = 0;
         gl::GenVertexArrays(1, &mut vao);
-        let shadow = shadows::Cascade::new(2048, 58., Pass::NearShadow);
-        let distant_shadow = shadows::Cascade::new(2048, 512., Pass::FarShadow);
+        let shadow = shadows::Cascade::new(2048, Pass::NearShadow);
+        let distant_shadow = shadows::Cascade::new(2048, Pass::FarShadow);
         let moving_shadow = shadows::depth_target(384);
         let mut timers = [0; 4];
         gl::GenQueries(4, timers.as_mut_ptr());
@@ -462,12 +462,17 @@ impl Pipeline {
             self.depth.f(c"TerrainRange", v.distance);
             let casters_programs = (&self.cull, &self.depth);
             mark(Mark::Shadows);
-            let light = self
-                .shadow
-                .render(v.eye, sun, &self.batch, casters_programs);
-            let far_light = self
-                .distant_shadow
-                .render(v.eye, sun, &self.batch, casters_programs);
+            let shadow_range = s.shadow_distance as f32;
+            let light = self.shadow.render(
+                v.eye,
+                sun,
+                shadow_range.min(58.),
+                &self.batch,
+                casters_programs,
+            );
+            let far_light =
+                self.distant_shadow
+                    .render(v.eye, sun, shadow_range, &self.batch, casters_programs);
             let center = avatar.map_or(eye, |a| a.feet - origin + Vec3::Y);
             let moving_light = shadows::actor_projection(center, sun);
             self.moving_shadow.bind();
@@ -527,6 +532,7 @@ impl Pipeline {
             self.world
                 .v3(c"Hit", hit.map_or(Vec3::splat(-999.), |h| h.cell.as_vec3()));
             self.world.f(c"Range", v.distance);
+            self.world.f(c"ShadowRange", shadow_range);
             self.world.f(c"Clock", get_time() as f32);
             self.shadow.bind(6);
             self.batch
@@ -583,6 +589,8 @@ impl Pipeline {
             atmos.use_program();
             atmos.mat(c"Inv", vp.inverse());
             atmos.mat(c"Light", light);
+            atmos.mat(c"FarLight", far_light);
+            atmos.f(c"ShadowRange", shadow_range);
             atmos.v3(c"Eye", eye);
             atmos.v3(c"Origin", origin);
             atmos.f(c"Day", day);

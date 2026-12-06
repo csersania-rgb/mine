@@ -26,7 +26,7 @@ impl Lake {
         }
         let shape = hash(h, 126, 311);
         let major = 13. + (shape % 36) as f32;
-        let varied = landscape == Landscape::Mainland;
+        let varied = matches!(landscape, Landscape::MainlandV7 | Landscape::Mainland);
         let style = hash(shape, 33, 107);
         let aspect = if varied {
             (match style % 4 {
@@ -124,7 +124,10 @@ fn lake_at(seed: u32, p: IVec2, landscape: Landscape) -> Option<Lake> {
     })
 }
 pub(super) fn nearby(seed: u32, p: IVec2, r: i32, landscape: Landscape) -> Option<IVec2> {
-    if !matches!(landscape, Landscape::MainlandV6 | Landscape::Mainland) {
+    if !matches!(
+        landscape,
+        Landscape::MainlandV6 | Landscape::MainlandV7 | Landscape::Mainland
+    ) {
         return None;
     }
     let lake = lake_at(seed, p, landscape)?;
@@ -141,7 +144,10 @@ pub(super) fn carve(seed: u32, p: IVec2, column: &mut Column) {
         return;
     }
     let irregularity = noise(seed ^ 6839, p.x as f32 / 19., p.y as f32 / 19.);
-    let varied = column.landscape == Landscape::Mainland;
+    let varied = matches!(
+        column.landscape,
+        Landscape::MainlandV7 | Landscape::Mainland
+    );
     let radius = if varied {
         shoreline(uv, lake.shape, irregularity)
     } else {

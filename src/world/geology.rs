@@ -53,7 +53,8 @@ impl Geology {
     }
     pub(super) fn plateau(self, landscape: Landscape) -> bool {
         self.province == Province::Volcanic
-            && (landscape != Landscape::Mainland || (self.facies / 7).is_multiple_of(3))
+            && (!matches!(landscape, Landscape::MainlandV7 | Landscape::Mainland)
+                || (self.facies / 7).is_multiple_of(3))
     }
     pub fn rock(self, seed: u32, p: IVec3, surface: i32, landscape: Landscape) -> Block {
         use Block::*;

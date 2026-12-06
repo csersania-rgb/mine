@@ -12,6 +12,7 @@ pub const ACTIONS: [&str; 9] = [
     "Инвентарь",
     "Выбросить",
 ];
+pub const SHADOW_RANGE: (i32, i32) = (32, 1024);
 pub const DISTANCE_RANGE: (i32, i32) = (48, 10_000);
 
 fn read_distance<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
@@ -49,6 +50,7 @@ pub enum Upscale {
 pub struct Settings {
     #[serde(deserialize_with = "read_distance")]
     pub distance: i32,
+    pub shadow_distance: i32,
     pub show_fps: bool,
     pub fps_limit: u32,
     pub lod_percent: i32,
@@ -74,6 +76,7 @@ impl Default for Settings {
         use KeyCode::*;
         Self {
             distance: 104,
+            shadow_distance: 512,
             show_fps: false,
             fps_limit: 120,
             lod_percent: 100,
@@ -102,6 +105,7 @@ impl Settings {
             .clamp(96., 320.) as i32
     }
     pub fn sanitize(&mut self) {
+        self.shadow_distance = self.shadow_distance.clamp(SHADOW_RANGE.0, SHADOW_RANGE.1);
         self.distance = self.distance.clamp(DISTANCE_RANGE.0, DISTANCE_RANGE.1);
         if self.fps_limit != 0 {
             self.fps_limit = self.fps_limit.clamp(30, 360);

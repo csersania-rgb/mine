@@ -31,6 +31,7 @@ pub struct Progress {
     pub time: u16,
     pub speed: f32,
     pub flight: Option<bool>,
+    pub flow_levels: std::sync::Arc<BTreeMap<u64, u8>>,
     pub facing: std::sync::Arc<BTreeMap<u64, u8>>,
 }
 impl Default for Progress {
@@ -41,6 +42,7 @@ impl Default for Progress {
             time: 6000,
             speed: 1.,
             flight: None,
+            flow_levels: Default::default(),
             facing: Default::default(),
         }
     }

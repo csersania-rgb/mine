@@ -66,10 +66,12 @@ impl Session {
             4 => Landscape::MainlandV4,
             5 => Landscape::MainlandV5,
             6 => Landscape::MainlandV6,
-            7 => Landscape::Mainland,
+            7 => Landscape::MainlandV7,
+            8 => Landscape::Mainland,
             _ => unreachable!("validated save version"),
         };
         let mut world = World::new(landscape, save.seed, save.edits);
+        world.flow_levels = std::mem::take(&mut save.progress.flow_levels);
         world.load_neighbours(world.start_column() / CHUNK);
         if let Some(pose) = save.pose {
             let pos = Vec3::from_array(pose.feet).xz();
@@ -117,7 +119,8 @@ impl Session {
                 Landscape::MainlandV4 => 4,
                 Landscape::MainlandV5 => 5,
                 Landscape::MainlandV6 => 6,
-                Landscape::Mainland => 7,
+                Landscape::MainlandV7 => 7,
+                Landscape::Mainland => 8,
             },
             name: self.name.clone(),
             seed: self.seed,
@@ -126,6 +129,7 @@ impl Session {
             slot: self.slot,
             creative: self.player.creative,
             progress: inventory::Progress {
+                flow_levels: self.world.flow_levels.clone(),
                 facing: self.world.facing.clone(),
                 flight: Some(self.player.flying),
                 time: self.world.time,
@@ -274,6 +278,10 @@ impl Session {
             }
         }
         self.advance_time(get_frame_time());
+        let wet = self.world.step_water(get_frame_time());
+        if !wet.is_empty() {
+            self.terrain.water_changed(&self.world, &wet, atlas);
+        }
         if is_key_pressed(toss) {
             self.toss(
                 self.slot,

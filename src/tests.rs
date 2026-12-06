@@ -837,3 +837,59 @@ fn creative_flight_keeps_crouch_until_clear_of_ceiling() {
     player.update(&world, &still(), 1. / 60.);
     assert!(!player.crouched);
 }
+
+#[test]
+fn opened_channel_flows_across_chunks_and_drains_behind_a_dam() {
+    let mut world = World::new(Landscape::Classic, 8, Default::default());
+    world.load(ivec2(0, 1));
+    world.load(ivec2(1, 1));
+    // A sealed trough crossing x=16 with a one-block drop beyond x=18.
+    let p = |x, y| ivec3(x, y, 24);
+    for x in 12..=23 {
+        let floor = if x < 19 { 49 } else { 48 };
+        world.edit(p(x, floor), Block::Stone);
+        for y in floor + 1..=52 {
+            world.edit(
+                p(x, y),
+                if x == 12 || x == 23 {
+                    Block::Stone
+                } else {
+                    Block::Air
+                },
+            );
+            for side in [IVec3::Z, IVec3::NEG_Z] {
+                world.edit(p(x, y) + side, Block::Stone);
+            }
+        }
+    }
+    world.edit(p(15, 50), Block::Stone);
+    world.edit(p(13, 50), Block::FreshWater);
+    let settle = |w: &mut World| {
+        for _ in 0..80 {
+            w.step_water(0.1);
+        }
+    };
+    settle(&mut world);
+    assert_eq!(world.water_level(p(16, 50)), 0);
+    world.edit(p(15, 50), Block::Air);
+    settle(&mut world);
+    assert_eq!(world.water_level(p(16, 50)), 5);
+    assert!(world.water_profile(p(16, 50)).1.x > 0.9);
+    assert!(world.water_level(p(20, 49)) > 0);
+    assert_eq!(world.water_level(p(16, 51)), 0);
+    let levels = world.flow_levels.clone();
+    let mut restored = World::new(Landscape::Classic, 8, world.edits.clone());
+    restored.flow_levels = levels;
+    restored.load(ivec2(1, 1));
+    settle(&mut restored);
+    assert_eq!(restored.water_level(p(16, 50)), 5);
+    restored.load(ivec2(0, 1));
+    restored.edit(p(15, 50), Block::Stone);
+    settle(&mut restored);
+    for x in 16..23 {
+        for y in 49..=50 {
+            assert_eq!(restored.water_level(p(x, y)), 0);
+        }
+    }
+    assert_eq!(restored.water_level(p(13, 50)), 8);
+}

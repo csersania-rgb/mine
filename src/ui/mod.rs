@@ -47,6 +47,7 @@ pub struct Menu {
     pub page: usize,
     pub dragging: bool,
     pub dragging_distance: bool,
+    pub dragging_shadows: bool,
     pub dragging_lod: bool,
     pub dragging_cap: bool,
     dragging_blur: bool,
@@ -66,6 +67,7 @@ impl Menu {
         self.binding = None;
         self.dragging = false;
         self.dragging_distance = false;
+        self.dragging_shadows = false;
         self.dragging_lod = false;
         self.dragging_cap = false;
         self.dragging_blur = false;
@@ -351,7 +353,7 @@ pub fn worlds(ui: &Ui, menu: &mut Menu, list: &[Entry]) -> Action {
 }
 
 pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
-    let (x, y) = ui.panel(860., 555., "Настройки");
+    let (x, y) = ui.panel(860., 605., "Настройки");
     for (i, (tab, title)) in [
         (SettingsTab::Graphics, "Графика"),
         (SettingsTab::Sound, "Звук"),
@@ -487,6 +489,22 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
             ) {
                 s.detailed_leaves = !s.detailed_leaves;
             }
+            ui.text("Дальность теней", x, y + 501., 16., CREAM);
+            ui.right(
+                &format!("{} блоков", s.shadow_distance),
+                x + 382.,
+                y + 501.,
+                16.,
+                GOLD,
+            );
+            ui.slider(
+                x,
+                y + 522.,
+                382.,
+                &mut s.shadow_distance,
+                crate::settings::SHADOW_RANGE,
+                &mut menu.dragging_shadows,
+            );
             graphics_effects(ui, x + 418., y, s, &mut menu.dragging_blur);
         }
         SettingsTab::Sound => {
@@ -565,7 +583,7 @@ pub fn settings(ui: &Ui, menu: &mut Menu, s: &mut Settings) -> Action {
             ui.text("1–9 — хотбар, F5 — камера.", x, y + 439., 15., MUTED);
         }
     }
-    if ui.button(x, y + 493., 800., "Сохранить и вернуться", true) {
+    if ui.button(x, y + 543., 800., "Сохранить и вернуться", true) {
         return Action::SaveSettings;
     }
     result

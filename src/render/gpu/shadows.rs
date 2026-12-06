@@ -25,14 +25,12 @@ pub fn actor_projection(center: Vec3, sun: Vec3) -> Mat4 {
 
 pub struct Cascade {
     map: Target,
-    radius: f32,
     pass: Pass,
 }
 impl Cascade {
-    pub unsafe fn new(size: i32, radius: f32, pass: Pass) -> Self {
+    pub unsafe fn new(size: i32, pass: Pass) -> Self {
         Self {
             map: depth_target(size),
-            radius,
             pass,
         }
     }
@@ -45,21 +43,17 @@ impl Cascade {
         &self,
         eye: Vec3,
         sun: Vec3,
+        radius: f32,
         batch: &Batch,
         shaders: (&Program, &Program),
     ) -> Mat4 {
         // Rotate about a nearby fixed anchor, independent of the world offset.
         // The depth pass and every receiver use exactly this frame's light.
-        let step = self.radius / 4.;
+        let step = radius / 4.;
         let focus = (eye / step).round() * step - eye.floor();
-        let vp = Mat4::orthographic_rh_gl(
-            -self.radius,
-            self.radius,
-            -self.radius,
-            self.radius,
-            0.1,
-            1600.,
-        ) * Mat4::look_at_rh(sun * 800., Vec3::ZERO, Vec3::Y)
+        let depth = (radius * 2.).max(800.);
+        let vp = Mat4::orthographic_rh_gl(-radius, radius, -radius, radius, 0.1, depth * 2.)
+            * Mat4::look_at_rh(sun * depth, Vec3::ZERO, Vec3::Y)
             * Mat4::from_translation(-focus);
         self.map.bind();
         gl::Clear(gl::DEPTH_BUFFER_BIT);
@@ -67,7 +61,7 @@ impl Cascade {
         // receiver bias erases the shadows of short blades at their roots.
         gl::Enable(gl::POLYGON_OFFSET_FILL);
         gl::PolygonOffset(1.6, 2.);
-        batch.draw(shaders.0, shaders.1, vp, eye, self.pass, self.radius * 2.6);
+        batch.draw(shaders.0, shaders.1, vp, eye, self.pass, radius * 2.6);
         gl::Disable(gl::POLYGON_OFFSET_FILL);
         vp
     }

@@ -102,7 +102,7 @@ impl Store {
     }
     pub fn load(&self, id: &str) -> io::Result<Save> {
         let save: Save = read(&self.world_path(id))?;
-        if !matches!(save.version, 1..=7) {
+        if !matches!(save.version, 1..=8) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Неизвестная версия мира",

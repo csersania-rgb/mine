@@ -243,9 +243,17 @@ impl Player {
             }
             return false;
         }
-        let water = world
-            .get((self.feet + Vec3::Y * 0.65).floor().as_ivec3())
-            .liquid();
+        let waist = self.feet + Vec3::Y * 0.65;
+        let cell = waist.floor().as_ivec3();
+        let level = world.water_level(cell);
+        let water = level > 0
+            && (world.get(cell + IVec3::Y).liquid()
+                || waist.y - (cell.y as f32) < f32::from(level) * 0.875 / 8.);
+        let current = if water {
+            world.water_profile(cell).1
+        } else {
+            Vec2::ZERO
+        };
         let speed = if water {
             4.8
         } else if motion.crouch {
@@ -255,7 +263,8 @@ impl Player {
         } else {
             4.25
         };
-        let walk = horizontal.normalize_or_zero() * speed * self.speed;
+        let walk = horizontal.normalize_or_zero() * speed * self.speed
+            + vec3(current.x, 0., current.y) * 1.1;
         if motion.jump && (self.grounded || water) {
             self.velocity_y = if water && world.get(self.eye().floor().as_ivec3()).liquid() {
                 4.5

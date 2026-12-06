@@ -37,6 +37,13 @@ pub async fn run() {
         fps_limit: option("--fps-limit")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0),
+        shadow_distance: option("--shadow-distance")
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(512)
+            .clamp(
+                crate::settings::SHADOW_RANGE.0,
+                crate::settings::SHADOW_RANGE.1,
+            ),
         anisotropy: 16,
         aa,
         dof: args.iter().any(|v| v == "--dof"),
@@ -143,6 +150,21 @@ pub async fn run() {
             best.0, best.1
         );
     }
+    let river = args.iter().any(|a| a == "--river").then(|| {
+        let water = (-48..=48)
+            .flat_map(|z| (-48..=48).map(move |x| ivec2(x, z)))
+            .map(|d| spawn + d)
+            .filter(|p| world.overview(*p).1 == crate::blocks::Block::FreshWater)
+            .min_by_key(|p| (*p - spawn).length_squared())
+            .expect("river near benchmark spawn");
+        let dir = world
+            .overview_water_profile(water)
+            .1
+            .try_normalize()
+            .unwrap_or(Vec2::Y);
+        eprintln!("River route: start {:?}, direction {:?}", water, dir);
+        (water.as_vec2() + Vec2::splat(0.5), dir)
+    });
     let mut terrain = Terrain::new(&world);
     terrain.configure(&mut world, &s);
     let atlas = textures::terrain();
@@ -197,6 +219,13 @@ pub async fn run() {
         };
         let (eye, forward) = if wall {
             (wall_eye, -Vec3::Z)
+        } else if let Some((start, dir)) = river {
+            let q = start + dir * tick * 0.16;
+            let y = world.overview(q.as_ivec2()).0 as f32;
+            (
+                vec3(q.x, y + 4.0, q.y),
+                vec3(dir.x, -0.16, dir.y).normalize(),
+            )
         } else if let Some(height) = option("--altitude").and_then(|v| v.parse::<f32>().ok()) {
             (
                 vec3(player.feet.x, height, player.feet.z),
